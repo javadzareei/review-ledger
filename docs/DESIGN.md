@@ -1,0 +1,151 @@
+# Design and architecture
+
+`review-ledger` is organized around one core invariant: **AI review records are immutable audit artifacts stored in Git alongside cryptographic provenance.** Once written, raw answers are never edited in place.
+
+## Components
+
+```text
+review_ledger/
+  _security.py         # External attachment allowlist, containment/symlink checks, credential scan & redaction
+  brief.py             # Provider-neutral brief parser, attachments, queue runner, provenance
+  triage.py            # Fence parser, schema validation, pairing, deterministic spot-check, Markdown renderer
+  cli.py               # Unified CLI: `review-ledger brief ...` and `review-ledger triage ...`
+  providers/
+    base.py            # Provider protocol, ApiError/BriefError, deadline-aware retry helpers
+    gemini.py          # Gemini REST transport (single non-streaming HTTP response, Server-Sent Events (SSE) streaming, capability probe)
+    grok.py            # Grok (xAI) Responses API transport (POST /v1/responses, SSE streaming, GET /v1/models capability probe)
+```
+
+Runtime dependencies are strictly limited to the Python 3.11+ standard library (`urllib.request`, `json`, `hashlib`, `re`, `argparse`, `subprocess`, `dataclasses`).
+
+---
+
+## 1. Brief runner (`review_ledger/brief.py`)
+
+### Front matter parser (no PyYAML)
+
+Briefs live at `<queue>/briefs/<ID>.md` (default queue `reviews/queue`; any `README.md` in `briefs/` is ignored) with a YAML-subset front matter block (a `---`-delimited metadata header) followed by the Markdown prompt:
+
+- **Scalar keys**: `id`, `provider` (default `"gemini"`; built-in providers: `"gemini"`, `"grok"`), `model`, `thinking` (Gemini default `"high"`: `"minimal"`, `"low"`, `"medium"`, `"high"`, `"off"` on `gemini-2.*` only, or a non-negative integer token budget; Grok omitted by default so the model uses its own default, accepting `"none"` / `"off"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`), `temperature` (finite float), `system`, `mode` (default `"answer"`; valid values: `"answer"` or `"probe"`), `note`.
+- **Boolean keys**: `code_execution` (`false`), `url_context` (`false`; Gemini only, rejected by Grok), `search` (`false`; Google Search on Gemini, `web_search` on Grok), `stream` (`false`; `false` = single non-streaming HTTP response, `true` = Server-Sent Events (SSE) streaming).
+- **Integer keys**: `max_output_tokens` (default `32768`), `attach_max_chars` (default `400000`).
+- **List keys**: `attach` (repo-relative file paths, or extra model IDs when `mode: probe`), `fallback` (`key:` followed by `  - item` lines, or `key: []`).
+
+Optional queue defaults can be placed in `<queue>/config.json` (or passed with `--config`). Supported keys: `provider` (non-empty string), `model` (valid model ID string), `fallback` (list of valid model ID strings), `attach_max_chars` (positive integer), and `system` (non-empty string). Unknown keys or wrong types raise `BriefError` (exit code `2`).
+
+The parser supports:
+- Column-0 `---` opening and closing front matter delimiters (so indented `  ---` lines inside block scalars do not truncate front matter).
+- Single-quoted (`'...'` with `''` escaping) and double-quoted (`"..."` with `\"`, `\\`, `\n`, `\r`, `\t`) scalars and list items, plus unquoted inline `#` comment stripping (preceded by whitespace).
+- Literal (`|`, `|-`, `|+`) and folded (`>`, `>-`, `>+`) multiline block scalars with optional ASCII indentation indicators.
+- Strict validation: unknown keys, invalid model IDs, empty scalar keys (except `note:`, which may be empty), non-ASCII digits in integer fields, non-finite or non-numeric `temperature`, unterminated quotes, and empty block scalars all raise `BriefError` (CLI exit code `2`).
+
+### Attachment safety and provenance
+
+Files listed under `attach:` are validated before reading:
+- Requires explicit approval in an external JSON policy (`--policy`, located outside the reviewed tree); without a policy, zero attachments are approved.
+- Rejects absolute paths, `..` traversal components, symbolic links at any path segment, non-UTF-8 files, and paths matching the case-insensitive deny list (`.env`, `secrets/`, `*.key`, `*.pem`, and `.git` directories or worktree/submodule pointer files).
+- Scans prompts and attachments for configured provider keys and recognizable credential patterns before sending, and redacts matches in saved responses, diagnostics, and failure records (`review_ledger/_security.py`). Pattern checks do not detect arbitrary confidential prose, so inspect approved files and outputs before sending or publishing.
+- Pre-checks file byte size (`st_size`) against the remaining `attach_max_chars * 4` budget before reading bytes, and enforces `attach_max_chars` across the combined attached text.
+- Prepends 1-based line numbers to every line and records `path`, `sha256`, and `bytes` in the rendered answer's front matter header.
+
+### Immutability, failures, concurrency, and provenance
+
+- Answer-mode briefs are deduplicated by input fingerprint (reusing any complete attempt under `answers/.runs/<brief-id>/<input-fingerprint>/` without calling the API again); queued `mode: probe` briefs skip existing non-empty `<queue>/answers/<ID>.md` files while treating a 0-byte `<ID>.md` left by an interrupted tool as unanswered.
+- Each answer-mode attempt gets a new ID under `answers/.runs/<brief-id>/<input-fingerprint>/`, including failed requests, retries, and partial results. A complete attempt retains raw chunks. The run manifest binds the winning attempt and its staged Markdown by digest. It is written before the compatibility projections `<ID>.response.json` and `<ID>.md`; an interruption is recovered from the stored response without another API request.
+- The fingerprint covers the brief digest, ordered attachment digests, and effective provider settings. The runner checks the bytes against resolved Git HEAD when available. Inputs that differ, or whose source cannot be verified, are marked as workspace inputs. `--skip-same-as` compares against the brief, attachments and repository configuration from the resolved comparison revision.
+- `brief_sha256` is computed from the exact brief bytes read before the API call, so in-flight edits cannot tamper with recorded provenance.
+- Concurrent `brief run` processes or threads targeting the same queue directory are serialized via an advisory lockfile (`fcntl.flock` on POSIX plus an in-process thread lock, placed in the system temp directory so the Git working tree stays clean).
+- The canonical record is `<queue>/answers/<ID>.response.json` (the exact list of response chunks returned by the API).
+- `<queue>/answers/<ID>.md` renders visible parts (omitting model thought parts and using backtick fences strictly longer than any backtick run inside code or execution output) with a metadata header recording `brief_sha256`, `response_json_sha256`, attached file hashes, model version, usage metadata, transport mode (`"one piece"` or `"streamed"`), and attempt log.
+- Failed attempts write `<queue>/answers/<ID>.failed.json` preserving partial stream chunks (`partial_responses`) and empty/blocked responses (`empty_responses`) — including when a fallback model raises `BriefError` after an earlier partial failure — for a convenient failure summary. A subsequent successful run removes the summary. Answer-mode attempts remain in the append-only history.
+
+### Wall-clock budgets, batch limits, and exit codes
+
+Each `brief run` validates `--max >= 1`, finite non-negative `--budget-minutes`, `--root` directory existence, `<queue>/config.json`, and `--skip-same-as` Git ref existence before creating `<queue>/answers/`. API keys are resolved lazily per brief's effective provider, and every model in the fallback chain is pre-validated before the first API call. It processes at most `--max` due briefs per invocation (default `3`; remaining briefs wait for the next run) within `--budget-minutes` (default `40` minutes, `RUN_BUDGET = 2400 s`). Every run computes a monotonic `deadline` and passes it explicitly down the call stack (no module-level mutable globals). Before each attempt, the per-request timeout (Gemini defaults: `600 s` one-piece, `1200 s` streamed total / `240 s` idle) is clamped to `min(desired_timeout, remaining)` whenever `remaining >= MIN_REQUEST_TIMEOUT` (`30 s`). If fewer than `30 s` remain (or if a probe exhausts the budget before probing its first model), the request is not started and exits with status `3` (`BUSY`, recording `"service_busy": true` in `<ID>.failed.json`).
+
+- `0`: success (or no due briefs).
+- `1`: permanent failure (non-`429` 4xx refusal, blocked prompt, truncation, or empty answer).
+- `2`: invalid brief, bad config, invalid CLI flags/Git ref/probe ID, non-UTF-8 or symlinked brief, or missing API key.
+- `3`: rate limiting (`429`), transient overload (`500`/`502`/`503`/`504`), dropped/silent connection, or exhausted run budget across all fallback models.
+
+GitHub Actions `::error::` annotations (with workflow-command escaping for `%`, `\r`, `\n`, `:`, and `,`) are emitted only when `GITHUB_ACTIONS` is set; local runs print standard errors to `stderr`.
+
+### Provider interface (`review_ledger/providers/base.py`)
+
+Providers implement the small `Provider` protocol (`name`, `api_key_env`, `default_model_env`, `terms_url`, `send(...)`, `probe(...)`) and return `ProviderResult` or `ProbeResult`. Built-in providers registered in `review_ledger/providers/__init__.py`:
+
+- **`gemini`** (`review_ledger/providers/gemini.py`): Gemini Developer API (`https://generativelanguage.googleapis.com/v1beta`, `x-goog-api-key` header, `GEMINI_API_KEY`, `GEMINI_MODEL`).
+- **`grok`** (`review_ledger/providers/grok.py`): Grok / xAI Responses API (`https://api.x.ai/v1`, `Authorization: Bearer <XAI_API_KEY>`, `XAI_API_KEY`, `XAI_MODEL`).
+
+Additional adapters (such as generic OpenAI-compatible or Anthropic transports) can register in `review_ledger/providers/__init__.py` without modifying `brief.py`.
+
+#### Grok (xAI) provider (`review_ledger/providers/grok.py`)
+
+- **Endpoints and auth**: Uses `POST https://api.x.ai/v1/responses` (the Responses API recommended by xAI for new integrations; Chat Completions `/v1/chat/completions` is deprecated/legacy) for `send()` and probe checks, and `GET https://api.x.ai/v1/models` for model listing in `probe()`. Authenticates with `Authorization: Bearer <XAI_API_KEY>`.
+- **Stateless requests**: Sets `"store": false` on every request so single-turn review briefs are not unnecessarily retained on xAI servers (the Git repository holds the canonical `<ID>.response.json`).
+- **Model resolution**: No model ID is hard-coded. Resolution follows the standard precedence chain: brief `model:` > `--model` > `config.json` `model` > `REVIEW_LEDGER_MODEL` > `XAI_MODEL`.
+- **Reasoning, tools, and rendering**: Maps brief `thinking:` (`none`/`off`, `low`, `medium`, `high`, `xhigh`) to `reasoning: {"effort": ...}` (retried once without `reasoning` if HTTP 400 rejects `reasoning`); maps `code_execution: true` to `{"type": "code_interpreter"}` with `include: ["code_interpreter_call.outputs"]`, `search: true` to `{"type": "web_search"}`, and rejects `url_context: true`. Keeps raw responses (or raw SSE events when `stream: true`) canonical in `<ID>.response.json`. Renders visible text and any `reasoning` summary (`summary_text`) into `<ID>.md`, placing `## Reasoning summary` before the answer body so trailing structured JSON blocks remain last for `triage answer`, while keeping `encrypted_content` out of Markdown. Refusals (`content[].type == "refusal"`), `content_filter` stops, empty `output`, or reasoning-only truncations render empty and fail with diagnostic evidence in `<ID>.failed.json`.
+- **Usage and cost mapping**: Normalizes `input_tokens`, `output_tokens`, `total_tokens`, `cached_tokens`, `reasoning_tokens`, server-side tool counters, and `cost_in_usd_ticks` (converted to `cost_usd = cost_in_usd_ticks / 1e10`) into both `summary["usage"]` and `ProviderResult.usage`.
+- **Retries and errors**: Shares `call_with_retry()` from `base.py` (retrying HTTP `429` and `5xx`, honoring `Retry-After` headers and run budgets; treating `401` and other `4xx` as non-retryable failures; converting malformed or non-object JSON responses into `ApiError(0, ...)`).
+- **Documentation consulted (2026-12-06)** (`docs.x.ai`, which redirects to `docs.grok.com`):
+  - REST API overview & auth: `https://docs.x.ai/developers/rest-api-reference/inference`
+  - Responses API reference: `https://docs.x.ai/developers/rest-api-reference/inference/responses`
+  - Models list API reference: `https://docs.x.ai/developers/rest-api-reference/inference/models`
+  - Migrating to Responses API: `https://docs.x.ai/developers/model-capabilities/text/comparison`
+  - Best Practices Guide: `https://docs.x.ai/developers/model-capabilities/text/best-practices`
+  - Reasoning (`reasoning.effort` & summaries): `https://docs.x.ai/developers/model-capabilities/text/reasoning`
+  - Streaming (Responses API SSE events): `https://docs.x.ai/developers/model-capabilities/text/streaming`
+  - Code execution tool (`code_interpreter`): `https://docs.x.ai/developers/tools/code-execution`
+  - Cost tracking (`cost_in_usd_ticks`): `https://docs.x.ai/developers/cost-tracking`
+  - API Pricing & Billing FAQ: `https://docs.x.ai/developers/pricing`, `https://docs.x.ai/developers/faq/billing`
+  - Enterprise API Terms & Acceptable Use: `https://x.ai/legal/terms-of-service-enterprise`, `https://x.ai/legal/acceptable-use-policy`
+
+---
+
+## 2. Structured triage (`review_ledger/triage.py`)
+
+### Schemas
+
+Two JSON schemas are supported:
+
+1. **`review-findings/1`** (Reviewer A):
+   - Required top-level keys: `schema`, `review_id` (short ID matching `ID_RE`), `reader`, `subject` (`commit`, non-empty list of non-blank `files`), `findings`.
+   - Each finding requires `finding_id` (matching `ID_RE`), `file_line` (`path`, `path:line`, `path:a-b`, or `none`, supporting spaces in repository paths while requiring positive ASCII line numbers with `a <= b`), `severity` (`critical`, `high`, `medium`, `low`, `info`), `claim`, `verdict` (`defect`, `gap`, `question`, `confirmed`), `patch` (string or `null`), and optional boolean `decision_relevant`.
+2. **`review-checks/1`** (Reviewer B):
+   - Required top-level keys: `schema`, `review_id` (matching `ID_RE`), `checks_review` (matching `ID_RE` and findings `review_id`), `findings_sha256`, `subject_commit`, `reader`, `checks`, `new_findings`. The digest hashes the exact reviewed file bytes, including Markdown and line endings. `--legacy` permits historical checks that omit both provenance fields.
+   - Each check requires `finding_id` (matching `ID_RE`), `verdict` (`agree`, `disagree`, `cannot_verify`), `reason`, and optional `file_line`.
+
+### Markdown fence state machine
+
+Markdown records often include Python code blocks, execution output (`text`), or `diff` blocks ahead of the JSON summary. `iter_fenced_blocks()` uses a line-by-line state machine compliant with CommonMark fenced blocks:
+- Supports backtick (`` ` ``) and tilde (`~`) fences of length >= 3, with 0–3 leading spaces on opening and closing fences.
+- Rejects backticks inside backtick fence info strings (the language label written after an opening `` ``` `` code fence) and ignores unclosed blocks at EOF in `iter_fenced_blocks()`.
+- Only complete blocks whose language tag is `""` or `"json"` are inspected for review schemas; `load()` and `scan()` reject trailing unclosed JSON fences containing a review schema as well as Markdown records whose final schema block is malformed JSON (unless pinned in `known-invalid.json`).
+- File suffix matching (`.json` / `.md`) is case-insensitive.
+
+`expect_answer()` enforces strict single-block, last-in-file rules for Markdown records, skips fence checks for bare `.json` records, and validates hexadecimal `--commit` prefixes (`>= 7` hex chars). `scan()` rejects nonexistent or non-directory arguments, validates `--sample-size >= 0` upfront, deduplicates overlapping directories by resolved path, routes broken `.json` records mentioning a review schema through validation/`known-invalid.json`, and writes reports only after validation and pairing succeed. A repeated checker ID or a `.triage.md` filename collision fails the scan. Workflow scans use `--generated` to enforce the strict loader using the recorded file’s stem as the expected ID.
+
+### Escalation and deterministic spot-checks
+
+A finding is escalated for human review if any of the following hold:
+- Checker verdict is `disagree` or the finding was `unchecked`.
+- Checker verdict is `cannot_verify` and the finding's severity is in `escalation_severities` (default `critical`, `high`, `medium`; configurable via `--escalate-severities`).
+- `decision_relevant` is `true`.
+- It is selected by the deterministic SHA-256-seeded spot-check — repeatable audit sampling that uses the SHA-256 hash of the findings file (`1 + int(sha[:8], 16) % n` for the first pick) to pick the same subset of findings every time (`--sample-size`, default `1`).
+- All `new_findings` raised by the checker are escalated.
+
+In rendered Markdown:
+- `## Escalated` lists every escalated finding and every new finding.
+- `## Accepted` lists only findings where the checker answered `agree` and no escalation rule fired.
+- `## Unverified (not escalated)` lists any low-severity `cannot_verify` findings that were not escalated, ensuring unverified items are never mislabelled as accepted.
+- Header and table fields collapse whitespace/newlines and escape pipe characters so untrusted metadata cannot inject Markdown headings or break table structure.
+
+### SHA-256 known-invalid allowlist
+
+Because recorded answers are immutable, `triage scan` supports an allowlist (default `reviews/known-invalid.json`, resolved relative to the current working directory) pinning each malformed historical file by normalized path (relative to the working directory) and exact 64-hex SHA-256 digest. Duplicate normalized paths fail validation. The scanner reads, validates and hashes the same snapshot.
+
+---
+
+## 3. GitHub Actions trust model
+
+The workflow templates in `examples/workflows/` use `workflow_dispatch`, read-only `contents: read` tokens, full commit SHAs for all GitHub Actions dependencies, and immutable checkouts (`--revision "$GITHUB_SHA"`). Both templates install `review-ledger` from a full 40-hex commit SHA (`vars.REVIEW_LEDGER_COMMIT`) rather than from the reviewed tree, and unattended triggers ship commented out until a repository defines its policy. In `review-briefs.yml`, the secret-bearing job runs only on the protected default branch behind the `review-provider` environment (configured with required reviewers), reads its attachment allowlist from `vars.REVIEW_ATTACHMENT_POLICY` outside the reviewed tree, disables provider-side tools, and uploads validated outputs as a short-lived artifact for human review. In `review-triage.yml`, manual runs perform read-only `--generated` validation of `reviews/queue/answers` at `$GITHUB_SHA`, and optional report artifact publishing (`publish: true`) is restricted to the protected default branch.

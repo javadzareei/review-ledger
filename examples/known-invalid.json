@@ -1,0 +1,9 @@
+{
+  "records": [
+    {
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "path": "reviews/archive/EXAMPLE-MALFORMED.md",
+      "reason": "Example entry: replace with the exact SHA-256 of an immutable malformed historical record"
+    }
+  ]
+}

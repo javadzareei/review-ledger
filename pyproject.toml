@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "review-ledger"
+version = "0.1.0"
+description = "Immutable, Git-versioned LLM review briefs and structured multi-reviewer triage."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [
+    {name = "The review-ledger authors"},
+]
+keywords = ["code-review", "llm", "git", "triage", "audit-trail"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "PyYAML>=6",
+    "pytest>=8",
+    "ruff>=0.6",
+]
+
+[project.scripts]
+review-ledger = "review_ledger.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/javadzareei/review-ledger"
+Repository = "https://github.com/javadzareei/review-ledger"
+Issues = "https://github.com/javadzareei/review-ledger/issues"
+Changelog = "https://github.com/javadzareei/review-ledger/blob/main/CHANGELOG.md"
+
+[tool.setuptools.packages.find]
+include = ["review_ledger*"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 110
+extend-exclude = [".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

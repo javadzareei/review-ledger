@@ -1,0 +1,77 @@
+name: review-briefs
+# Before enabling, protect the default branch and configure the review-provider
+# environment with required reviewers and a deployment branch rule for that branch.
+# Add GEMINI_API_KEY to the environment, never to the repository or reviewed tree.
+# Set REVIEW_ATTACHMENT_POLICY to approved JSON in the environment, for example
+# {"provider":"gemini","attachments":["src/example.py"]}.
+# Set REVIEW_LEDGER_COMMIT to the full SHA of a trusted release of this runner.
+# Provider terms: https://ai.google.dev/gemini-api/terms
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "ID of one approved brief at the dispatched commit"
+        required: true
+        type: string
+  # Unattended triggers are disabled. Do not attach this secret-bearing job to pushes.
+
+permissions:
+  contents: read
+
+concurrency:
+  group: review-briefs-default
+  cancel-in-progress: false
+
+jobs:
+  answer:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref_type == 'branch' &&
+      github.ref_name == github.event.repository.default_branch &&
+      github.ref_protected
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: review-provider
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install trusted review-ledger
+        env:
+          RUNNER_COMMIT: ${{ vars.REVIEW_LEDGER_COMMIT }}
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          python -m pip install --no-deps "git+https://github.com/javadzareei/review-ledger.git@$RUNNER_COMMIT"
+      - name: Run the approved brief
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          REVIEW_LEDGER_MODEL: ${{ vars.REVIEW_LEDGER_MODEL }}
+          POLICY_JSON: ${{ vars.REVIEW_ATTACHMENT_POLICY }}
+          BRIEF_ID: ${{ inputs.only }}
+        run: |
+          set -euo pipefail
+          [[ "$BRIEF_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$ ]]
+          umask 077
+          policy="$(mktemp "$RUNNER_TEMP/review-policy.XXXXXXXX")"
+          trap 'rm -f "$policy"' EXIT
+          printf '%s\n' "$POLICY_JSON" > "$policy"
+          result=0
+          review-ledger brief run --root . --queue reviews/queue \
+            --revision "$GITHUB_SHA" --policy "$policy" --only "$BRIEF_ID" --max 1 \
+            --output-dir "$RUNNER_TEMP/review-results" > "$RUNNER_TEMP/review-run.log" 2>&1 || result=$?
+          printf 'Review runner exited with status %s.\n' "$result" >> "$GITHUB_STEP_SUMMARY"
+          exit "$result"
+      - name: Retain validated runner outputs for human review
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: review-answers-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/review-results/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 3

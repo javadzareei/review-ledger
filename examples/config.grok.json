@@ -1,0 +1,9 @@
+{
+  "provider": "grok",
+  "model": "grok-4.7",
+  "fallback": [
+    "grok-4.6"
+  ],
+  "attach_max_chars": 400000,
+  "system": "You are an independent technical reviewer. Answer only the task in the prompt. Cite repository files as path:line where you rely on them. Mark each claim you could not check as 'cannot verify'."
+}

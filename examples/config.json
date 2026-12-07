@@ -1,0 +1,9 @@
+{
+  "provider": "gemini",
+  "model": "gemini-2.5-flash",
+  "fallback": [
+    "gemini-2.5-pro"
+  ],
+  "attach_max_chars": 400000,
+  "system": "You are an independent technical reviewer. Answer only the task in the prompt. Cite repository files as path:line where you rely on them. Mark each claim you could not check as 'cannot verify'."
+}
