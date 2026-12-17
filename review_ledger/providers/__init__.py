@@ -20,10 +20,12 @@ from review_ledger.providers.base import (
 )
 from review_ledger.providers.gemini import GeminiProvider
 from review_ledger.providers.grok import GrokProvider
+from review_ledger.providers.openai_compat import OpenAIProvider
 
 PROVIDERS: dict[str, type[Provider]] = {
     "gemini": GeminiProvider,
     "grok": GrokProvider,
+    "openai": OpenAIProvider,
 }
 
 
@@ -48,6 +50,7 @@ __all__ = [
     "BriefError",
     "GeminiProvider",
     "GrokProvider",
+    "OpenAIProvider",
     "ProbeResult",
     "Provider",
     "ProviderResult",
