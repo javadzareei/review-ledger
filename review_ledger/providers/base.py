@@ -16,7 +16,13 @@ from typing import Any, Literal, Protocol, TypeVar
 T = TypeVar("T")
 
 RETRY_STATUS: frozenset[int] = frozenset({429, 500, 502, 503, 504})
-BUSY_STATUS: frozenset[int] = frozenset({429, 500, 502, 503, 504, 0})
+# HTTP statuses that mean the service is busy. Status 0 (no HTTP answer) is busy only when
+# the error says so: a timeout, a dropped connection or a used-up run budget, never a DNS,
+# TLS or refused-connection failure, which a later run would hit again.
+BUSY_STATUS: frozenset[int] = RETRY_STATUS
+# A model that is unknown or rejects the request may still work on a fallback model.
+FALLBACK_STATUS: frozenset[int] = RETRY_STATUS | {0, 400, 404}
+MAX_LINE_BYTES: int = 8 * 1024 * 1024
 MAX_TRIES: int = 3
 MAX_WAIT: float = 90.0
 MIN_REQUEST_TIMEOUT: float = 30.0
@@ -37,15 +43,45 @@ class ApiError(RuntimeError):
         partial: list[dict[str, Any]] | None = None,
         earlier: list[dict[str, Any]] | None = None,
         response: list[dict[str, Any]] | None = None,
+        *,
+        busy: bool | None = None,
     ) -> None:
-        """Initialize an API error with HTTP status, message, and any partial chunks."""
+        """Initialize an API error with HTTP status, message, and any partial chunks.
+
+        ``busy`` overrides the status-based guess of whether a later run can succeed.
+        """
         super().__init__(f"HTTP {status}: {message}")
         self.status = status
+        self._busy = busy
         self.message = message
         self.retry_after = retry_after
         self.partial = partial
         self.response = response or []
         self.earlier: list[dict[str, Any]] = list(earlier) if earlier else []
+
+    @property
+    def busy(self) -> bool:
+        """Whether the service was busy, so the same request may work on a later run."""
+        return self.status in BUSY_STATUS if self._busy is None else self._busy
+
+
+_BUSY_TRANSPORT_ERRORS: tuple[type[BaseException], ...] = (
+    TimeoutError,
+    ConnectionResetError,
+    ConnectionAbortedError,
+    BrokenPipeError,
+    http.client.IncompleteRead,
+    http.client.RemoteDisconnected,
+)
+
+
+def transport_busy(exc: BaseException) -> bool:
+    """Tell a slow or dropped connection (busy) from a DNS, TLS or refused one (not busy)."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in BUSY_STATUS
+    if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, BaseException):
+        exc = exc.reason
+    return isinstance(exc, _BUSY_TRANSPORT_ERRORS)
 
 
 @dataclass
@@ -183,6 +219,8 @@ def response_lines(
     """Yield SSE lines while retaining partial events at response block boundaries."""
     if not hasattr(response, "read1"):
         for line in response:
+            if len(line) > MAX_LINE_BYTES:
+                raise ValueError(f"a stream line is longer than {MAX_LINE_BYTES} bytes")
             if time.monotonic() > deadline:
                 raise TimeoutError("response read exceeded its deadline")
             yield line
@@ -196,6 +234,8 @@ def response_lines(
             pending.clear()
             start = end + 1
         pending.extend(block[start:])
+        if len(pending) > MAX_LINE_BYTES:
+            raise ValueError(f"a stream line is longer than {MAX_LINE_BYTES} bytes")
     if pending:
         yield bytes(pending)
 
@@ -234,7 +274,7 @@ def call_with_retry(
                     "seconds": 0,
                 }
             )
-            raise ApiError(0, "not sent: the run's time budget is used up", earlier=earlier)
+            raise ApiError(0, "not sent: the run's time budget is used up", earlier=earlier, busy=True)
         started = utc_now()
         t0 = time.monotonic()
         try:
@@ -280,7 +320,9 @@ def call_with_retry(
                         "seconds": 0,
                     }
                 )
-                raise ApiError(0, "not sent: the run's time budget is used up", earlier=earlier) from None
+                raise ApiError(
+                    0, "not sent: the run's time budget is used up", earlier=earlier, busy=True,
+                ) from None
             sleep_fn(wait)
         except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
             log.append(
@@ -292,7 +334,10 @@ def call_with_retry(
                     "seconds": round(time.monotonic() - t0, 1),
                 }
             )
-            error = ApiError(0, f"no answer: {type(exc).__name__}: {exc}", earlier=earlier)
+            error = ApiError(
+                0, f"no answer: {type(exc).__name__}: {exc}", earlier=earlier,
+                busy=transport_busy(exc),
+            )
             if record_error is not None:
                 record_error(error)
             raise error from None

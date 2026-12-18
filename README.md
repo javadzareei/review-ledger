@@ -312,7 +312,7 @@ Briefs live at `<queue>/briefs/<ID>.md` (filenames must match `^[A-Za-z0-9][A-Za
 | `id` | string | *(optional)* | Human-readable brief ID; the filename stem determines `<ID>` in `<queue>/answers/` |
 | `provider` | string | `"gemini"` | Registered provider name (`gemini`, `grok`); API keys are resolved lazily per brief's effective provider |
 | `model` | string | *(unset)* | Highest-precedence model ID override |
-| `fallback` | list of strings | `[]` | Models tried in order on retryable/overload errors or empty/blocked answers |
+| `fallback` | list of strings | `[]` | Models tried in order on overload, timeout, network, HTTP `400`/`404` errors or empty/blocked answers (not on `401`/`403`) |
 | `mode` | string | `"answer"` | `"answer"` (normal review; non-empty prompt required) or `"probe"` (capability probe; prompt may be empty) |
 | `thinking` | string | `"high"` *(Gemini)*; *(unset on Grok)* | Gemini: `"minimal"`, `"low"`, `"medium"`, `"high"`, `"off"` (`gemini-2.*` only), or a non-negative integer token budget (`"4096"`). Grok: `"none"` (alias `"off"`), `"low"`, `"medium"`, `"high"`, or `"xhigh"` (omitted by default so the model uses its own default). |
 | `temperature` | float | *(unset)* | Any finite number |
@@ -345,9 +345,9 @@ Briefs live at `<queue>/briefs/<ID>.md` (filenames must match `^[A-Za-z0-9][A-Za
 | Exit code | Meaning |
 |---|---|
 | `0` | Every due brief received a non-empty answer (or no briefs were due). |
-| `1` | At least one brief failed permanently (non-`429` 4xx refusal, blocked prompt, truncation, or empty answer). |
-| `2` | Invalid brief, bad configuration, invalid flags/Git ref/path/symlink, or missing API key. |
-| `3` | Rate limiting (HTTP `429`), transient overload (HTTP `500`/`502`/`503`/`504`), dropped/silent connection, or exhausted wall-clock budget (`"service_busy": true` in `<ID>.failed.json`). Retry later. |
+| `1` | At least one brief failed permanently (non-`429` 4xx refusal, blocked prompt, truncation, empty answer, malformed response, or a network failure such as DNS, TLS or a refused connection). |
+| `2` | Invalid brief, bad configuration, invalid flags/Git ref/path/symlink, missing API key, or a file error on one brief (the other briefs still run). |
+| `3` | Every model tried was busy: rate limiting (HTTP `429`), transient overload (HTTP `500`/`502`/`503`/`504`), a timeout or dropped connection, or an exhausted wall-clock budget (`"service_busy": true` in `<ID>.failed.json`). Retry later. |
 
 `review-ledger triage ...` commands exit `0` on success and `1` on validation or I/O errors (or `2` on invalid CLI arguments).
 
@@ -364,8 +364,13 @@ Briefs live at `<queue>/briefs/<ID>.md` (filenames must match `^[A-Za-z0-9][A-Za
   applicable retention and processing. [Grok API terms](https://x.ai/legal/terms-of-service-enterprise)
 - **Attachment and output controls.** An external JSON policy approves exact repository-relative
   attachment paths. An omitted policy approves zero attachments. Known credential patterns and
-  configured provider keys are checked before sending. The runner redacts matches from responses and
-  diagnostics before saving them, including raw-response projections. Inspect the input and output
+  configured provider keys are checked before sending (a key value shorter than 16 characters, such as
+  a `test` placeholder, is ignored). The runner redacts matches from responses, diagnostics and
+  triage reports before saving them, including raw-response projections. Each attached file sits
+  between a start and an end line that carry a fresh random tag, so a file cannot fake its own end
+  and pass text off as instructions. Files are opened without following symbolic links. Model and
+  file text printed to the terminal or a CI log shows control characters as escapes such as `\x1b`.
+  Inspect the input and output
   yourself for confidential material that does not match a credential pattern. Keep the checkout and
   approved output directories writable only by trusted users during a run.
 - **Review authority.** Prompts, answers, triage reports and suggested patches are untrusted review

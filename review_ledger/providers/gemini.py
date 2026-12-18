@@ -27,6 +27,7 @@ from review_ledger.providers.base import (
     has_probe_answer,
     response_blocks,
     response_lines,
+    transport_busy,
     utc_now,
 )
 
@@ -265,12 +266,14 @@ def call_stream(
                             0,
                             f"no complete answer within {total_timeout} s ({len(chunks)} chunks)",
                             partial=chunks,
+                            busy=True,
                         )
             except (OSError, ValueError, http.client.HTTPException) as exc:
                 raise ApiError(
                     0,
                     f"no answer: {type(exc).__name__}: {exc} (after {len(chunks)} chunks)",
                     partial=chunks,
+                    busy=transport_busy(exc),
                 ) from None
     except urllib.error.HTTPError as err:
         raise http_error(err, t0 + total_timeout, idle_timeout) from None
@@ -288,6 +291,7 @@ def call_stream(
             0,
             f"the stream ended after {len(chunks)} chunks without a finish reason",
             partial=chunks,
+            busy=True,
         )
     return chunks
 
@@ -567,6 +571,7 @@ class GeminiProvider:
                     raise ApiError(
                         0,
                         f"not sent: the run's time budget is used up; {len(order)} models not probed",
+                        busy=True,
                     )
                 rows.append(
                     {

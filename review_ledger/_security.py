@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -30,6 +31,25 @@ _RULES = {
     "assignment": "credential assignment",
 }
 _MARKER = "[REDACTED]"
+MIN_KEY_CHARS = 16
+
+
+def terminal_text(value: str, *, keep: str = "") -> str:
+    """Show control characters as escapes so model or file text cannot drive a terminal or a CI log.
+
+    ANSI escape sequences, carriage returns, bidirectional overrides and, unless they are
+    named in ``keep``, line breaks are printed as ``\\x1b``-style escapes instead of being sent as is.
+    """
+    out: list[str] = []
+    for ch in value:
+        if ch.isprintable() or ch in keep:
+            out.append(ch)
+        elif ch == "\t":
+            out.append(" ")
+        else:
+            code = ord(ch)
+            out.append(f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}")
+    return "".join(out)
 
 
 def _check_entry(entry: Path, *, is_target: bool, output: bool) -> bool:
@@ -82,6 +102,54 @@ def checked_path(path: Path, root: Path | None = None, *, output: bool = False) 
     return resolved_root.joinpath(*rel_parts)
 
 
+def read_no_follow(root: Path, rel: str, max_bytes: int | None = None) -> bytes:
+    """Read ``root/rel`` without following a symbolic link at any step below ``root``.
+
+    Each directory is opened relative to the one before it with ``O_NOFOLLOW``, so a path swapped
+    for a link after the earlier checks is refused instead of read. Raises ``ValueError`` for a link,
+    a non-regular file, or a file larger than ``max_bytes``.
+    """
+    parts = Path(rel).parts
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if not parts:
+        raise ValueError(f"not a file: {rel!r}")
+    if not nofollow or os.open not in os.supports_dir_fd:
+        # No dir_fd support (Windows): fall back to the lexical checks the callers already did.
+        fd = os.open(root.joinpath(*parts), os.O_RDONLY | getattr(os, "O_BINARY", 0) | nofollow)
+    else:
+        flags = os.O_RDONLY | nofollow | getattr(os, "O_CLOEXEC", 0)
+        fd = os.open(root, flags | getattr(os, "O_DIRECTORY", 0))
+        try:
+            for part in parts[:-1]:
+                try:
+                    nxt = os.open(part, flags | getattr(os, "O_DIRECTORY", 0), dir_fd=fd)
+                except OSError as exc:
+                    raise ValueError(
+                        f"path goes through a symbolic link or a missing folder: {rel!r}"
+                    ) from exc
+                os.close(fd)
+                fd = nxt
+            try:
+                nxt = os.open(parts[-1], flags | getattr(os, "O_NONBLOCK", 0), dir_fd=fd)
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.EMLINK):
+                    raise ValueError(f"symbolic links are not allowed: {rel!r}") from None
+                raise
+        finally:
+            os.close(fd)
+        fd = nxt
+    with os.fdopen(fd, "rb") as handle:
+        details = os.fstat(handle.fileno())
+        if not stat.S_ISREG(details.st_mode):
+            raise ValueError(f"not a regular file: {rel!r}")
+        if max_bytes is not None and details.st_size > max_bytes:
+            raise ValueError(f"file is larger than {max_bytes} bytes: {rel!r}")
+        data = handle.read() if max_bytes is None else handle.read(max_bytes + 1)
+    if max_bytes is not None and len(data) > max_bytes:
+        raise ValueError(f"file is larger than {max_bytes} bytes: {rel!r}")
+    return data
+
+
 def attachment_policy(path: Path, root: Path) -> tuple[str | None, frozenset[str]]:
     """Read exact approved repository paths and an optional provider from an external JSON file."""
     policy = checked_path(path)
@@ -111,12 +179,14 @@ class SecretFilter:
 
     def __init__(self, environ: Mapping[str, str] | None = None, api_key: str = "") -> None:
         env = os.environ if environ is None else environ
+        # Real provider keys are 39 characters or longer. A short value such as "test" or "none"
+        # is a placeholder; matching it would refuse ordinary briefs and blank out ordinary words.
         keys = sorted({
-            value for value in (api_key, env.get("GEMINI_API_KEY"), env.get("XAI_API_KEY")) if value
+            value.strip()
+            for value in (api_key, env.get("GEMINI_API_KEY"), env.get("XAI_API_KEY"))
+            if value and len(value.strip()) >= MIN_KEY_CHARS
         }, key=len, reverse=True)
-        self._keys = tuple(re.compile(
-            re.escape(key) if len(key) >= 8 else rf"(?<![\w-]){re.escape(key)}(?![\w-])"
-        ) for key in keys)
+        self._keys = tuple(re.compile(re.escape(key)) for key in keys)
 
     def check(self, text: str, *, source: str = "") -> None:
         """Identify the rejected input and rule without echoing the credential."""

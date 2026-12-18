@@ -672,7 +672,7 @@ class GrokQueueTests(unittest.TestCase):
 
     def test_malformed_json_response_fails_cleanly(self) -> None:
         rc, reqs, _ = self._run_with_urlopen([b'{"id": "trunc'])
-        self.assertEqual(rc, brief.BUSY)
+        self.assertEqual(rc, 1)
         self.assertEqual(len(reqs), 1)
         failed = json.loads((self.queue / "answers" / "G1.failed.json").read_text(encoding="utf-8"))
         self.assertIn("malformed JSON response", failed["error"])
@@ -832,7 +832,7 @@ class GrokQueueTests(unittest.TestCase):
 
         # Missing 'data' key in /v1/models response
         rc, _, _ = self._run_with_urlopen([{"unexpected": True}])
-        self.assertEqual(rc, brief.BUSY)
+        self.assertEqual(rc, 1)
         failed = json.loads((self.queue / "answers" / "PG1.failed.json").read_text(encoding="utf-8"))
         self.assertIn("missing 'data' list", failed["error"])
 

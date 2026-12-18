@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from review_ledger._sarif import render_sarif
-from review_ledger._security import SecretFilter, checked_path
+from review_ledger._security import SecretFilter, checked_path, terminal_text
 from review_ledger.brief import _atomic_write_text, _git_file, _revision_files, _verify_git_ref
 from review_ledger.providers import BriefError
 
@@ -177,6 +177,25 @@ def _need(obj: dict[str, Any], key: str, kind: type | tuple[type, ...], where: s
     return val
 
 
+FINDING_KEYS = frozenset({
+    "finding_id", "file_line", "severity", "claim", "verdict", "patch", "decision_relevant",
+})
+CHECK_KEYS = frozenset({"finding_id", "verdict", "reason", "file_line"})
+SUBJECT_KEYS = frozenset({"commit", "files"})
+FINDINGS_DOC_KEYS = frozenset({"schema", "review_id", "reader", "subject", "findings"})
+CHECKS_DOC_KEYS = frozenset({
+    "schema", "review_id", "reader", "checks_review", "findings_sha256", "subject_commit",
+    "checks", "new_findings",
+})
+
+
+def _known_keys(obj: dict[str, Any], allowed: frozenset[str], where: str) -> None:
+    """Reject keys the schema does not define, so a typo or an added field is not silently ignored."""
+    unknown = sorted(str(key) for key in obj.keys() - allowed)
+    if unknown:
+        raise FormatError(f"{where}: unknown key(s) {', '.join(map(repr, unknown))}")
+
+
 def _text(obj: dict[str, Any], key: str, where: str, *, empty: bool = False) -> str:
     val = _need(obj, key, str, where)
     if not empty and not val.strip():
@@ -191,6 +210,7 @@ def _finding(item: Any, where: str) -> dict[str, Any]:
     if not ID_RE.fullmatch(fid):
         raise FormatError(f"{where}: finding_id {fid!r} is not a short id")
     where = f"{where} ({fid})"
+    _known_keys(item, FINDING_KEYS, where)
     if not _valid_file_line(_text(item, "file_line", where)):
         raise FormatError(f"{where}: file_line must be path, path:line, path:a-b or none")
     if _text(item, "severity", where) not in SEVERITIES:
@@ -223,7 +243,9 @@ def validate(doc: Any, *, legacy: bool = False) -> str:
         raise FormatError(f"top: review_id {review_id!r} is not a short id")
     _text(doc, "reader", "top")
     if schema == FINDINGS_SCHEMA:
+        _known_keys(doc, FINDINGS_DOC_KEYS, "top")
         subject = _need(doc, "subject", dict, "top")
+        _known_keys(subject, SUBJECT_KEYS, "subject")
         _text(subject, "commit", "subject")
         files = _need(subject, "files", list, "subject")
         if not files or not all(isinstance(x, str) and x.strip() for x in files):
@@ -232,6 +254,7 @@ def validate(doc: Any, *, legacy: bool = False) -> str:
         _unique(found, "findings")
         return schema
     if schema == CHECKS_SCHEMA:
+        _known_keys(doc, CHECKS_DOC_KEYS, "top")
         checks_review = _text(doc, "checks_review", "top")
         if not ID_RE.fullmatch(checks_review):
             raise FormatError(f"top: checks_review {checks_review!r} is not a short id")
@@ -248,6 +271,7 @@ def validate(doc: Any, *, legacy: bool = False) -> str:
             cfid = _text(check, "finding_id", where)
             if not ID_RE.fullmatch(cfid):
                 raise FormatError(f"{where}: finding_id {cfid!r} is not a short id")
+            _known_keys(check, CHECK_KEYS, f"{where} ({cfid})")
             if _text(check, "verdict", where) not in CHECK_VERDICTS:
                 raise FormatError(f"{where}: verdict must be one of {', '.join(CHECK_VERDICTS)}")
             _text(check, "reason", where)
@@ -504,6 +528,7 @@ def triage(
 
 def _inline(value: Any) -> str:
     plain = " ".join(str(value if value is not None else "").split())
+    plain = "".join(ch if ch.isprintable() else "\ufffd" for ch in plain)
     return re.sub(r"[&<>\[\]`!*~\\]", lambda match: f"&#{ord(match[0])};", plain)
 
 
@@ -863,6 +888,7 @@ def _shared_schema_defs() -> dict[str, Any]:
         },
         "finding": {
             "type": "object",
+            "additionalProperties": False,
             "required": ["finding_id", "file_line", "severity", "claim", "verdict", "patch"],
             "properties": {
                 "finding_id": {"$ref": "#/$defs/short_id"},
@@ -888,6 +914,7 @@ def findings_json_schema() -> dict[str, Any]:
             "All finding_id entries must be unique and file_line ranges must satisfy start <= end."
         ),
         "type": "object",
+        "additionalProperties": False,
         "required": ["schema", "review_id", "reader", "subject", "findings"],
         "properties": {
             "schema": {"const": FINDINGS_SCHEMA},
@@ -895,6 +922,7 @@ def findings_json_schema() -> dict[str, Any]:
             "reader": {"$ref": "#/$defs/non_empty_text"},
             "subject": {
                 "type": "object",
+                "additionalProperties": False,
                 "required": ["commit", "files"],
                 "properties": {
                     "commit": {"$ref": "#/$defs/non_empty_text"},
@@ -922,6 +950,7 @@ def checks_json_schema(*, legacy: bool = False) -> dict[str, Any]:
     defs["commit_hex"] = {"type": "string", "pattern": "^[0-9a-f]{7,64}$"}
     defs["check"] = {
         "type": "object",
+        "additionalProperties": False,
         "required": ["finding_id", "verdict", "reason"],
         "properties": {
             "finding_id": {"$ref": "#/$defs/short_id"},
@@ -945,6 +974,7 @@ def checks_json_schema(*, legacy: bool = False) -> dict[str, Any]:
             "and file_line ranges must satisfy start <= end."
         ),
         "type": "object",
+        "additionalProperties": False,
         "required": required,
         "properties": {
             "schema": {"const": CHECKS_SCHEMA},
@@ -1100,13 +1130,13 @@ def dispatch(args: argparse.Namespace) -> int:
                 sample_size=args.sample_size,
             )
         except (FormatError, ValueError, OSError, BriefError) as exc:
-            print(f"error {exc}", file=sys.stderr)
+            print(terminal_text(f"error {exc}"), file=sys.stderr)
             return 1
         secrets = SecretFilter()
         if lines:
-            print(secrets.text("\n".join(lines)))
+            print(terminal_text(secrets.text("\n".join(lines)), keep="\n"))
         for err in errors:
-            print(secrets.text(f"error {err}"), file=sys.stderr)
+            print(terminal_text(secrets.text(f"error {err}")), file=sys.stderr)
         return 1 if errors else 0
 
     try:
@@ -1116,15 +1146,16 @@ def dispatch(args: argparse.Namespace) -> int:
                 try:
                     doc, sha = load(path, legacy=args.legacy)
                     n = len(doc.get("findings") or doc.get("checks") or [])
-                    print(f"ok {path} {doc['schema']} {doc['review_id']} {n} items sha256 {sha}")
+                    ok = f"ok {path} {doc['schema']} {doc['review_id']} {n} items sha256 {sha}"
+                    print(terminal_text(ok))
                 except (FormatError, ValueError, OSError, BriefError) as exc:
                     bad += 1
-                    print(f"error {path}: {exc}", file=sys.stderr)
+                    print(terminal_text(f"error {path}: {exc}"), file=sys.stderr)
             return 1 if bad else 0
         if cmd == "answer":
             doc, sha = expect_answer(args.path, args.id, args.commit, legacy=args.legacy)
             n = len(doc.get("findings") or doc.get("checks") or [])
-            print(f"ok {args.path} {doc['schema']} {doc['review_id']} {n} items sha256 {sha}")
+            print(terminal_text(f"ok {args.path} {doc['schema']} {doc['review_id']} {n} items sha256 {sha}"))
             return 0
         if cmd == "extract":
             doc, _ = load(args.path, legacy=args.legacy)
@@ -1144,7 +1175,11 @@ def dispatch(args: argparse.Namespace) -> int:
                 escalation_severities=severities,
                 sample_size=args.sample_size,
             )
-            md = render_md(report)
+            # Inputs with a recognisable secret are refused on load; outputs still pass the same
+            # redaction as scan output, in case a configured key appears in a report.
+            secrets = SecretFilter()
+            report = secrets.clean(report)
+            md = secrets.text(render_md(report))
             if args.sarif:
                 target = checked_path(args.sarif, output=True)
                 other_paths = (args.findings, args.checks, args.md, args.json)
@@ -1163,7 +1198,7 @@ def dispatch(args: argparse.Namespace) -> int:
             sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
             return 0
     except (FormatError, ValueError, OSError, BriefError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(terminal_text(f"error: {exc}"), file=sys.stderr)
         return 1
     raise FormatError(f"unknown triage command {cmd!r}")
 

@@ -476,13 +476,36 @@ class QueueTests(unittest.TestCase):
         self.assertNotIn("Thinking", text)
         self.assertIn("Answer part two.\n\n```python\nprint(1)\n```", text)
 
-    def test_no_fallback_on_bad_request(self) -> None:
+    def test_bad_request_or_unknown_model_tries_the_fallback(self) -> None:
         text = BRIEF.replace(
             "max_output_tokens: 1000\n",
             "max_output_tokens: 1000\nfallback:\n  - gemini-2.5-flash\n",
         )
         (self.queue / "briefs" / "T1.md").write_text(text, encoding="utf-8")
-        self.assertEqual(self.run_main([ApiError(400, "bad field")]), 1)
+        for status in (400, 404):
+            with self.subTest(status=status):
+                self.sent.clear()
+                for name in ("T1.md", "T1.response.json"):
+                    (self.queue / "answers" / name).unlink(missing_ok=True)
+                (self.queue / "briefs" / "T1.md").write_text(text + f"\n{status}\n", encoding="utf-8")
+                self.assertEqual(self.run_main([ApiError(status, "bad field"), RESPONSE]), 0)
+                self.assertEqual(len(self.sent), 2)
+                self.assertTrue(self.sent[1][1].endswith("/models/gemini-2.5-flash:generateContent"))
+        # A rejection from every model is a failure, not a busy service.
+        (self.queue / "briefs" / "T1.md").write_text(text + "\nboth\n", encoding="utf-8")
+        (self.queue / "answers" / "T1.md").unlink()
+        overload = ApiError(503, "high demand")
+        self.assertEqual(self.run_main([overload] * base.MAX_TRIES + [ApiError(404, "no such model")]), 1)
+        failed = json.loads((self.queue / "answers" / "T1.failed.json").read_text(encoding="utf-8"))
+        self.assertFalse(failed["service_busy"])
+
+    def test_auth_error_does_not_try_the_fallback(self) -> None:
+        text = BRIEF.replace(
+            "max_output_tokens: 1000\n",
+            "max_output_tokens: 1000\nfallback:\n  - gemini-2.5-flash\n",
+        )
+        (self.queue / "briefs" / "T1.md").write_text(text, encoding="utf-8")
+        self.assertEqual(self.run_main([ApiError(403, "key not valid")]), 1)
         self.assertEqual(len(self.sent), 1)
 
     def test_attach_rules(self) -> None:

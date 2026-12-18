@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from review_ledger.providers.base import (
     BUSY_STATUS,
+    FALLBACK_STATUS,
     MAX_TRIES,
     MAX_WAIT,
     MIN_REQUEST_TIMEOUT,
@@ -39,6 +40,7 @@ def get_provider(name: str = "gemini") -> Provider:
 
 __all__ = [
     "BUSY_STATUS",
+    "FALLBACK_STATUS",
     "MAX_TRIES",
     "MAX_WAIT",
     "MIN_REQUEST_TIMEOUT",

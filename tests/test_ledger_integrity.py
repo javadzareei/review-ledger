@@ -194,8 +194,8 @@ def test_interrupted_render_recovers_from_saved_response(
 
     with monkeypatch.context() as patch:
         patch.setattr(brief, "_atomic_write_text", interrupted)
-        with pytest.raises(OSError, match="simulated interruption"):
-            run(tmp_path)
+        # The failed write is reported for this brief; the queue run itself carries on.
+        assert run(tmp_path) == 2
     assert attempts(queue)[0]["chunks"] == [RESPONSE]
     assert not list((queue / "answers/.runs").rglob("manifest.json"))
     assert run(tmp_path) == 0
