@@ -140,16 +140,32 @@ class ValidateTests(unittest.TestCase):
 class LoadAndFenceTests(unittest.TestCase):
     """Loading Markdown and JSON records and robust fenced-block parsing."""
 
-    def test_markdown_record_last_block_counts_and_sha_is_of_the_file(self) -> None:
+    def test_markdown_record_sha_is_of_the_file(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "REV-9.md"
-            older = copy.deepcopy(FINDINGS)
-            older["findings"] = older["findings"][:1]
-            text = record(older, "First try.\n```json\n{not json\n```\n") + record(FINDINGS)
+            text = record(FINDINGS, "First try.\n```json\n{not json\n```\n")
             p.write_text(text, encoding="utf-8")
             doc, sha = triage.load(p)
             self.assertEqual(len(doc["findings"]), 4)
             self.assertEqual(sha, hashlib.sha256(text.encode()).hexdigest())
+
+    def test_extra_schema_fence_is_rejected_by_default(self) -> None:
+        """A trailing schema block must not hide an earlier one (load, scan, either order)."""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            older = copy.deepcopy(FINDINGS)
+            older["findings"] = older["findings"][:1]
+            for name, text in (
+                ("REV-9.md", record(older) + record(FINDINGS)),
+                ("REV-10.md", record(FINDINGS) + record(older)),
+            ):
+                p = root / name
+                p.write_text(text, encoding="utf-8")
+                with self.assertRaisesRegex(triage.FormatError, "2 findings or checks blocks"):
+                    triage.load(p)
+            _, errors = triage.scan([root], write=False)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(all("findings or checks blocks" in e for e in errors))
 
     def test_crlf_record(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -222,10 +238,12 @@ class LoadAndFenceTests(unittest.TestCase):
 
 
 class TriageLogicTests(unittest.TestCase):
-    """Escalation rules, deterministic spot-check, configurable options, and Markdown rendering."""
+    """Escalation rules, seeded spot-check, configurable options, and Markdown rendering."""
 
     def setUp(self) -> None:
-        self.t = triage.triage(FINDINGS, "00000000" + "0" * 56, CHECKS, legacy=True)  # pick 1 + 0 mod 4 = 1
+        self.t = triage.triage(
+            FINDINGS, "0" * 64, CHECKS, legacy=True, spot_check_seed="test-seed-2"
+        )  # pick 1
 
     def test_escalates_only_what_needs_review(self) -> None:
         esc = {r["finding_id"]: r["escalated"] for r in self.t["rows"]}
@@ -246,11 +264,25 @@ class TriageLogicTests(unittest.TestCase):
             },
         )
 
-    def test_random_pick_is_deterministic_from_sha(self) -> None:
+    def test_spot_check_comes_from_seed_not_findings_sha(self) -> None:
         self.assertEqual(triage.random_pick("0000000a" + "f" * 56, 4), 1 + 10 % 4)
-        report = triage.triage(FINDINGS, "00000002" + "0" * 56, CHECKS, legacy=True)
-        self.assertEqual(report["random_pick"], 3)
-        self.assertEqual(report["random_picks"], [3])
+        # Same findings SHA, different seeds: the checker who saw the findings file
+        # cannot predict the pick from it.
+        a = triage.triage(FINDINGS, "0" * 64, CHECKS, legacy=True, spot_check_seed="test-seed-2")
+        b = triage.triage(FINDINGS, "0" * 64, CHECKS, legacy=True, spot_check_seed="test-seed-5")
+        self.assertEqual(a["random_picks"], [1])
+        self.assertEqual(b["random_picks"], [3])
+        self.assertEqual(b["spot_check_seed"], "test-seed-5")
+        # The recorded seed reproduces the draw.
+        again = triage.triage(FINDINGS, "f" * 64, CHECKS, legacy=True, spot_check_seed=b["spot_check_seed"])
+        self.assertEqual(again["random_picks"], b["random_picks"])
+        # Default: a fresh random seed is generated and recorded.
+        d1 = triage.triage(FINDINGS, "0" * 64, CHECKS, legacy=True)
+        d2 = triage.triage(FINDINGS, "0" * 64, CHECKS, legacy=True)
+        self.assertRegex(d1["spot_check_seed"], r"\A[0-9a-f]{64}\Z")
+        self.assertNotEqual(d1["spot_check_seed"], d2["spot_check_seed"])
+        with self.assertRaisesRegex(triage.FormatError, "spot_check_seed"):
+            triage.triage(FINDINGS, "0" * 64, CHECKS, legacy=True, spot_check_seed=" ")
 
     def test_checks_of_another_review_are_refused(self) -> None:
         c = copy.deepcopy(CHECKS)
@@ -309,7 +341,9 @@ class TriageLogicTests(unittest.TestCase):
             ],
             "new_findings": [],
         }
-        report = triage.triage(findings, "00000000" + "0" * 56, checks, legacy=True)  # random pick = 1 (F1)
+        report = triage.triage(
+            findings, "0" * 64, checks, legacy=True, spot_check_seed="test-seed-2"
+        )  # pick 1 (F1)
         self.assertEqual(report["counts"]["accepted"], 0)
         self.assertEqual(report["counts"]["cannot_verify"], 1)
         md = triage.render_md(report)
@@ -346,8 +380,15 @@ class TriageLogicTests(unittest.TestCase):
         self.assertEqual(report["random_pick"], 0)
         self.assertEqual(report["random_picks"], [])
 
-        # sample_size=2 picks two distinct deterministic findings
-        report2 = triage.triage(FINDINGS, "00000000" + "0" * 56, CHECKS, legacy=True, sample_size=2)
+        # sample_size=2 picks two distinct findings from the seed
+        report2 = triage.triage(
+            FINDINGS,
+            "0" * 64,
+            CHECKS,
+            legacy=True,
+            sample_size=2,
+            spot_check_seed="test-seed-2",
+        )
         self.assertEqual(len(report2["random_picks"]), 2)
         self.assertEqual(len(set(report2["random_picks"])), 2)
         self.assertIn(1, report2["random_picks"])
@@ -382,7 +423,7 @@ class ScanTests(unittest.TestCase):
             (root / "reader-a/REV-9.response.json").write_text(
                 json.dumps([{"candidates": [{"text": record(FINDINGS)}]}]), encoding="utf-8"
             )
-            lines, errors = triage.scan([root], write=True, legacy=True)
+            lines, errors = triage.scan([root], write=True, legacy=True, spot_check_seed="test-seed-2")
             self.assertEqual(errors, [])
             self.assertTrue(any(x.startswith("no block yet") and "brief.md" in x for x in lines))
             self.assertFalse(any("chat.json" in x or "response.json" in x for x in lines))
@@ -392,7 +433,7 @@ class ScanTests(unittest.TestCase):
             )
             self.assertTrue(any(x.startswith("waiting") and "REV-10" in x for x in lines))
             self.assertTrue(any(x.startswith("wrote") for x in lines))
-            lines, _ = triage.scan([root], write=True, legacy=True)
+            lines, _ = triage.scan([root], write=True, legacy=True, spot_check_seed="test-seed-2")
             self.assertFalse(any(x.startswith("wrote") for x in lines))
             broken = copy.deepcopy(FINDINGS)
             broken["findings"][0]["severity"] = "urgent"
@@ -658,12 +699,13 @@ class AgRlTriageRegressionTests(unittest.TestCase):
             self.assertIn("collides with", errs_collide[0])
 
             # (c) Valid block 1 + broken JSON block 2 mentioning review schema fails load()
+            # (extra schema fences are rejected before either is trusted)
             broken_final = root / "REV-BROKEN-FINAL.md"
             broken_final.write_text(
                 record(FINDINGS) + '\n```json\n{"schema": "review-findings/1", BROKEN}\n```\n',
                 encoding="utf-8",
             )
-            with self.assertRaisesRegex(triage.FormatError, "invalid JSON in final review block"):
+            with self.assertRaisesRegex(triage.FormatError, "2 findings or checks blocks"):
                 triage.load(broken_final)
 
     def test_ag_rl_22_case_insensitive_suffixes_and_negative_sample_size(self) -> None:

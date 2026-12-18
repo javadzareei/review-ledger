@@ -9,7 +9,7 @@ triage report separating:
 - **Escalated**: disagreements, unchecked findings, unverifiable findings at or above the
   configured escalation severities, critical findings even when both readers agree,
   decision-relevant findings, new findings from the checker,
-  and a deterministic SHA-256-seeded random spot-check.
+  and a random spot-check drawn from a seed the checker had not seen.
 - **Accepted**: findings both reviewers agreed on that were not escalated.
 - **Unverified (not escalated)**: low-severity ``cannot_verify`` findings that were not
   escalated, kept distinct from accepted findings.
@@ -25,6 +25,7 @@ import argparse
 import hashlib
 import json
 import re
+import secrets
 import sys
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -273,8 +274,8 @@ def load(path: Path, *, legacy: bool = False) -> tuple[dict[str, Any], str]:
     """Load and validate a findings or checks record and return ``(document, file_sha256)``.
 
     A ``.json`` file must contain the JSON object directly. Any other file (such as Markdown)
-    must contain at least one fenced ``json`` or untagged block with a known schema; if more
-    than one is present, the last one is used.
+    must contain exactly one fenced ``json`` or untagged block with a known schema; extra
+    schema blocks are rejected so a trailing block cannot hide an earlier one.
     """
     return _load_snapshot(path, checked_path(path).read_bytes(), legacy=legacy)
 
@@ -315,22 +316,22 @@ def _load_snapshot(
             review_blocks.append(block)
     if not schema_blocks:
         raise FormatError(f"{path}: no ```json block with schema {FINDINGS_SCHEMA} or {CHECKS_SCHEMA}")
-    last_doc, last_err = schema_blocks[-1]
-    if last_doc is None:
-        raise FormatError(f"{path}: invalid JSON in final review block: {last_err}")
-    SecretFilter().check(json.dumps(last_doc, ensure_ascii=False))
-    validate(last_doc, legacy=legacy)
+    if len(schema_blocks) != 1:
+        raise FormatError(
+            f"{path}: {len(schema_blocks)} findings or checks blocks; exactly one is allowed"
+        )
+    doc, err = schema_blocks[0]
+    if doc is None:
+        raise FormatError(f"{path}: invalid JSON in review block: {err}")
+    SecretFilter().check(json.dumps(doc, ensure_ascii=False))
+    validate(doc, legacy=legacy)
     if expected_id is not None:
-        if len(review_blocks) != 1:
-            raise FormatError(
-                f"{path}: {len(review_blocks)} findings or checks blocks; the brief asks for exactly one"
-            )
         if text[review_blocks[0].end :].strip():
             raise FormatError(
                 f"{path}: text after the JSON block; the block must be the last thing in the answer"
             )
-        _expect_id(path, last_doc, expected_id)
-    return last_doc, sha
+        _expect_id(path, doc, expected_id)
+    return doc, sha
 
 
 def _expect_id(path: Path, doc: dict[str, Any], review_id: str) -> None:
@@ -361,15 +362,15 @@ def expect_answer(
     return doc, sha
 
 
-def random_pick(sha: str, n: int) -> int:
-    """Return the deterministic 1-based spot-check index ``1 + int(sha[:8], 16) % n``."""
+def random_pick(seed_hex: str, n: int) -> int:
+    """Return the 1-based spot-check index ``1 + int(seed_hex[:8], 16) % n`` for a seed digest."""
     if n <= 0:
         raise ValueError("n must be positive")
-    return 1 + int(sha[:8], 16) % n
+    return 1 + int(seed_hex[:8], 16) % n
 
 
-def random_picks(sha: str, n: int, sample_size: int = DEFAULT_SAMPLE_SIZE) -> list[int]:
-    """Select ``min(sample_size, n)`` distinct 1-based indices deterministically from ``sha``."""
+def random_picks(seed_hex: str, n: int, sample_size: int = DEFAULT_SAMPLE_SIZE) -> list[int]:
+    """Select ``min(sample_size, n)`` distinct 1-based indices from a seed digest."""
     if sample_size < 0:
         raise FormatError("sample_size must be non-negative")
     if n <= 0 or sample_size == 0:
@@ -377,11 +378,11 @@ def random_picks(sha: str, n: int, sample_size: int = DEFAULT_SAMPLE_SIZE) -> li
     if sample_size >= n:
         return list(range(1, n + 1))
 
-    picks: list[int] = [random_pick(sha, n)]
+    picks: list[int] = [random_pick(seed_hex, n)]
     seen = set(picks)
     counter = 1
     while len(picks) < sample_size:
-        digest = hashlib.sha256(f"{sha}:{counter}".encode()).hexdigest()
+        digest = hashlib.sha256(f"{seed_hex}:{counter}".encode()).hexdigest()
         candidate = 1 + int(digest[:8], 16) % n
         if candidate not in seen:
             seen.add(candidate)
@@ -412,8 +413,16 @@ def triage(
     legacy: bool = False,
     escalation_severities: Collection[str] = DEFAULT_ESCALATION_SEVERITIES,
     sample_size: int = DEFAULT_SAMPLE_SIZE,
+    spot_check_seed: str | None = None,
 ) -> dict[str, Any]:
-    """Combine a findings object and a checks object into a structured triage report."""
+    """Combine a findings object and a checks object into a structured triage report.
+
+    The spot-check is drawn from ``spot_check_seed`` when given, otherwise from a fresh
+    random seed generated here -- after the checks exist -- so the checker cannot predict
+    it from the findings file. The seed used is recorded in the report; passing it back
+    reproduces the same picks. Treat a recorded seed as one-time: do not reuse it for a
+    later review whose checker could have seen it.
+    """
     if validate(findings) != FINDINGS_SCHEMA or validate(checks, legacy=legacy) != CHECKS_SCHEMA:
         raise FormatError("triage needs a findings object and a checks object, in that order")
     if checks["checks_review"] != findings["review_id"]:
@@ -435,6 +444,10 @@ def triage(
         )
     if sample_size < 0:
         raise FormatError("sample_size must be non-negative")
+    if spot_check_seed is not None and not spot_check_seed.strip():
+        raise FormatError("spot_check_seed must be non-empty when given")
+    seed = spot_check_seed if spot_check_seed is not None else secrets.token_hex(32)
+    seed_hex = hashlib.sha256(seed.encode()).hexdigest()
 
     by_id = {c["finding_id"]: c for c in checks["checks"]}
     known = {f["finding_id"] for f in findings["findings"]}
@@ -469,7 +482,7 @@ def triage(
             }
         )
 
-    picks = random_picks(f_sha, len(rows), sample_size=sample_size)
+    picks = random_picks(seed_hex, len(rows), sample_size=sample_size)
     for pick in picks:
         rows[pick - 1]["escalated"].append("random spot-check")
 
@@ -485,6 +498,7 @@ def triage(
         "checks_bound": "findings_sha256" in checks,
         "escalation_severities": sorted(sev_set, key=SEVERITIES.index),
         "sample_size": sample_size,
+        "spot_check_seed": seed,
         "random_pick": picks[0] if picks else 0,
         "random_picks": picks,
         "unknown_check_ids": unknown,
@@ -520,7 +534,9 @@ def render_md(report: dict[str, Any]) -> str:
         picks = [pick] if pick else []
     if picks:
         pick_label = ", ".join(str(p) for p in picks)
-        spot_line = f"- Random spot-check: finding {pick_label} of {c['findings']}"
+        seed = report.get("spot_check_seed")
+        seed_note = f" (seed `{_inline(seed)}`)" if seed else ""
+        spot_line = f"- Random spot-check: finding {pick_label} of {c['findings']}{seed_note}"
     else:
         spot_line = f"- Random spot-check: none (0 of {c['findings']})"
 
@@ -664,6 +680,7 @@ def scan(
     generated: bool = False,
     escalation_severities: Collection[str] = DEFAULT_ESCALATION_SEVERITIES,
     sample_size: int = DEFAULT_SAMPLE_SIZE,
+    spot_check_seed: str | None = None,
     root: Path | None = None,
     revision: str | None = None,
     output_dir: Path | None = None,
@@ -804,6 +821,7 @@ def scan(
                 legacy=legacy,
                 escalation_severities=sev_set,
                 sample_size=sample_size,
+                spot_check_seed=spot_check_seed,
             )
         except FormatError as exc:
             errors.append(f"{path}: {exc}")
@@ -1012,7 +1030,12 @@ def register_subparsers(subparsers: argparse._SubParsersAction[argparse.Argument
         "--sample-size",
         type=int,
         default=DEFAULT_SAMPLE_SIZE,
-        help="number of deterministic random spot-checks (default: 1)",
+        help="number of random spot-checks (default: 1)",
+    )
+    p_triage.add_argument(
+        "--spot-check-seed",
+        help="seed for the spot-check draw (default: fresh random seed, recorded in the report; "
+        "use a value the checker has not seen and do not reuse a published seed)",
     )
 
     p_scan = subparsers.add_parser("scan", help="scan directories, validate records, and pair checks")
@@ -1035,7 +1058,12 @@ def register_subparsers(subparsers: argparse._SubParsersAction[argparse.Argument
         "--sample-size",
         type=int,
         default=DEFAULT_SAMPLE_SIZE,
-        help="number of deterministic random spot-checks (default: 1)",
+        help="number of random spot-checks (default: 1)",
+    )
+    p_scan.add_argument(
+        "--spot-check-seed",
+        help="seed for spot-check draws (default: a fresh random seed per pair, recorded in "
+        "each report; use a value the checker has not seen and do not reuse a published seed)",
     )
 
     p_answer = subparsers.add_parser("answer", help="strictly validate an expected review answer")
@@ -1098,6 +1126,7 @@ def dispatch(args: argparse.Namespace) -> int:
                 output_dir=args.output_dir,
                 escalation_severities=severities,
                 sample_size=args.sample_size,
+                spot_check_seed=args.spot_check_seed,
             )
         except (FormatError, ValueError, OSError, BriefError) as exc:
             print(f"error {exc}", file=sys.stderr)
@@ -1143,6 +1172,7 @@ def dispatch(args: argparse.Namespace) -> int:
                 legacy=args.legacy,
                 escalation_severities=severities,
                 sample_size=args.sample_size,
+                spot_check_seed=args.spot_check_seed,
             )
             md = render_md(report)
             if args.sarif:

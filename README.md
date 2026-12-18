@@ -32,7 +32,7 @@ Instead of trusting one AI review or reading every line of every model response,
 
 1. **Reviewer A finds issues.** You queue a Markdown review request (**brief**) with attached source files; `review-ledger` sends it to an LLM, stores the raw provider response and rendered Markdown under `<queue>/answers/`, and records SHA-256 hashes of the brief, attached files, and stored response. Reviewer A outputs a structured JSON list of issues (`review-findings/1`).
 2. **Reviewer B verifies each issue.** A second model independently checks Reviewer A's claims against the same source files and emits a structured JSON verification record (`review-checks/1`).
-3. **Triage filters what a human must read.** `review-ledger triage` pairs the two records and surfaces only disagreements, unchecked items, high-severity unverifiable claims, decision-relevant items, new findings raised by Reviewer B, and a **deterministic SHA-256-seeded random spot-check** (repeatable audit sampling that uses the SHA-256 hash of the findings file to pick the same subset of findings every time for human inspection).
+3. **Triage filters what a human must read.** `review-ledger triage` pairs the two records and surfaces only disagreements, unchecked items, high-severity unverifiable claims, decision-relevant items, new findings raised by Reviewer B, and a **random spot-check drawn from a seed the checker had not seen** (a fresh random seed by default, recorded in the report so the draw can be reproduced afterwards; `--spot-check-seed` lets the operator supply the value).
 
 ## What it does
 
@@ -92,7 +92,7 @@ review-ledger triage answer examples/records/REV-001.findings.md --id REV-001 --
 
 **Why `triage triage`, and how the commands differ:**
 - `review-ledger` groups subcommands under `brief` and `triage`, so `review-ledger triage triage <findings> <checks>` invokes the `triage` pairing subcommand inside the `triage` command group (not a typo).
-- `triage check` validates that one or more files conform to `review-findings/1` or `review-checks/1` (for Markdown files with multiple schema blocks, it checks the last one).
+- `triage check` validates that one or more files conform to `review-findings/1` or `review-checks/1` (Markdown files must contain exactly one schema block; extra `review-findings/1` / `review-checks/1` fences are rejected so a trailing block cannot hide an earlier one).
 - `triage answer` is stricter: for Markdown records it requires **exactly one** schema block with **no non-whitespace text after it**, and it verifies `--id` (and optionally `--commit`, a >= 7-character hex prefix of `subject.commit` for findings records).
 
 #### Export to GitHub Code Scanning
@@ -113,7 +113,7 @@ cannot be annotated inline. The example records refer to fictional source files.
 
 #### Sample triage output
 
-Running `review-ledger triage triage examples/records/REV-001.findings.md examples/records/CHK-001.checks.md` produces (also saved at [`examples/answers/CHK-001.triage.md`](https://github.com/javadzareei/review-ledger/blob/main/examples/answers/CHK-001.triage.md)):
+Running `review-ledger triage triage examples/records/REV-001.findings.md examples/records/CHK-001.checks.md --spot-check-seed example-seed-3` produces (without `--spot-check-seed` a fresh random seed is drawn and recorded in the report, so the spot-check line will differ) (also saved at [`examples/answers/CHK-001.triage.md`](https://github.com/javadzareei/review-ledger/blob/main/examples/answers/CHK-001.triage.md)):
 
 ```markdown
 # Triage of REV-001 checked by CHK-001
@@ -121,7 +121,7 @@ Running `review-ledger triage triage examples/records/REV-001.findings.md exampl
 - Findings: reviewer-a, record SHA-256 `d285e9e028637d61ea915363f47ed641b835d045d1bb9b9e9076483a4e02386d`; subject src/service.py, src/config.py at a1b2c3d4e5f60718293a
 - Checks: reviewer-b, record SHA-256 `ce488e582b375e6538fc6cd9344441372d8f4ddfe224bd1cca81d9198a23c2d4`
 - 4 findings: 1 accepted (both readers agree; not verified), 1 disputed, 1 not verifiable, 0 unchecked; 1 new from the checker. Escalated: 3.
-- Random spot-check: finding 1 of 4
+- Random spot-check: finding 1 of 4 (seed `example-seed-3`)
 
 ## Escalated
 

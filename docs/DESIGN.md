@@ -8,7 +8,7 @@
 review_ledger/
   _security.py         # External attachment allowlist, containment/symlink checks, credential scan & redaction
   brief.py             # Provider-neutral brief parser, attachments, queue runner, provenance
-  triage.py            # Fence parser, schema validation, pairing, deterministic spot-check, Markdown renderer
+  triage.py            # Fence parser, schema validation, pairing, seeded spot-check, Markdown renderer
   cli.py               # Unified CLI: `review-ledger brief ...` and `review-ledger triage ...`
   providers/
     base.py            # Provider protocol, ApiError/BriefError, deadline-aware retry helpers
@@ -121,18 +121,18 @@ Two JSON schemas are supported:
 Markdown records often include Python code blocks, execution output (`text`), or `diff` blocks ahead of the JSON summary. `iter_fenced_blocks()` uses a line-by-line state machine compliant with CommonMark fenced blocks:
 - Supports backtick (`` ` ``) and tilde (`~`) fences of length >= 3, with 0–3 leading spaces on opening and closing fences.
 - Rejects backticks inside backtick fence info strings (the language label written after an opening `` ``` `` code fence) and ignores unclosed blocks at EOF in `iter_fenced_blocks()`.
-- Only complete blocks whose language tag is `""` or `"json"` are inspected for review schemas; `load()` and `scan()` reject trailing unclosed JSON fences containing a review schema as well as Markdown records whose final schema block is malformed JSON (unless pinned in `known-invalid.json`).
+- Only complete blocks whose language tag is `""` or `"json"` are inspected for review schemas; `load()` and `scan()` reject trailing unclosed JSON fences containing a review schema, Markdown records with more than one schema block (a trailing block must not hide an earlier one), and Markdown records whose schema block is malformed JSON (unless pinned in `known-invalid.json`).
 - File suffix matching (`.json` / `.md`) is case-insensitive.
 
 `expect_answer()` enforces strict single-block, last-in-file rules for Markdown records, skips fence checks for bare `.json` records, and validates hexadecimal `--commit` prefixes (`>= 7` hex chars). `scan()` rejects nonexistent or non-directory arguments, validates `--sample-size >= 0` upfront, deduplicates overlapping directories by resolved path, routes broken `.json` records mentioning a review schema through validation/`known-invalid.json`, and writes reports only after validation and pairing succeed. A repeated checker ID or a `.triage.md` filename collision fails the scan. Workflow scans use `--generated` to enforce the strict loader using the recorded file’s stem as the expected ID.
 
-### Escalation and deterministic spot-checks
+### Escalation and spot-checks
 
 A finding is escalated for human review if any of the following hold:
 - Checker verdict is `disagree` or the finding was `unchecked`.
 - Checker verdict is `cannot_verify` and the finding's severity is in `escalation_severities` (default `critical`, `high`, `medium`; configurable via `--escalate-severities`).
 - `decision_relevant` is `true`.
-- It is selected by the deterministic SHA-256-seeded spot-check — repeatable audit sampling that uses the SHA-256 hash of the findings file (`1 + int(sha[:8], 16) % n` for the first pick) to pick the same subset of findings every time (`--sample-size`, default `1`).
+- It is selected by the random spot-check (`--sample-size`, default `1`), drawn from a seed the checker had not seen: a fresh random seed generated at triage time by default, or an operator-supplied `--spot-check-seed`. The seed used is recorded in the report so the draw can be reproduced afterwards; a recorded seed is one-time and must not be reused for a later review. Seeding from the findings file itself would let the checker predict the pick, so it is not used.
 - All `new_findings` raised by the checker are escalated.
 
 In rendered Markdown:
