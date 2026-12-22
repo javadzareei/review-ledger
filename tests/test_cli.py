@@ -190,6 +190,8 @@ class CliTests(unittest.TestCase):
             "triage",
             str(REPO / "examples" / "records" / "REV-001.findings.md"),
             str(REPO / "examples" / "records" / "CHK-001.checks.md"),
+            "--spot-check-seed",
+            "example-seed-3",
         )
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(res.stdout, sample_triage)
