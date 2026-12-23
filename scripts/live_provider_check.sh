@@ -18,19 +18,17 @@ send() { # $1 = brief, $2 = model, $3 = policy
   git add -f reviews/queue
   git -c user.name=live-check -c user.email=live-check@example.invalid commit -q -m "Input for $1"
   python -m review_ledger brief run --only "$1" --model "$2" --policy "$3" --revision "$(git rev-parse HEAD)" \
-    --budget-minutes 15 || status=$?
+    --budget-minutes 20 || status=$?
+  [[ "$status" != 0 ]] || { echo "- $1: answered by \`$2\`" >> "$summary"; return; }
+  local why=""
+  why="$(python -c 'import json, sys; print(" ".join(json.load(open(sys.argv[1]))["error"].split()))' \
+    "$answers/$1.failed.json" 2>/dev/null)" || true
   if [[ "$status" = 3 ]]; then
-    echo "::notice::$2 was busy or the free quota is used up ($1). Nothing is wrong with the package."
+    echo "::notice::$2 was busy, too slow or out of free quota ($1), so there is no result. $why"
     exit 0
   fi
-  if [[ "$status" != 0 ]]; then
-    local why=""
-    why="$(python -c 'import json, sys; print(" ".join(json.load(open(sys.argv[1]))["error"].split()))' \
-      "$answers/$1.failed.json" 2>/dev/null)" || true
-    echo "::error::$1 failed on $2 with exit code $status. ${why:-The log above says why.}"
-    exit "$status"
-  fi
-  echo "- $1: answered by \`$2\`" >> "$summary"
+  echo "::error::$1 failed on $2 with exit code $status. ${why:-The log above says why.}"
+  exit "$status"
 }
 
 send REV-001 "$first" "$input/policy-1.json"

@@ -56,6 +56,7 @@ def call(method, url, key, body=None, timeout=600):
 
 
 gemini.call = call
+gemini.call_stream = lambda url, key, body, **_: [call("POST", url, key, body)]
 sys.exit(cli.main())
 '''
 

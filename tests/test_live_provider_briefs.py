@@ -109,3 +109,17 @@ def test_a_cut_off_answer_fails_the_check_and_says_why(tmp_path):
     annotation = next(line for line in result.stdout.splitlines() if line.startswith("::error::"))
     assert "REV-001 failed" in annotation and "truncated answer (finish reason MAX_TOKENS)" in annotation
     assert "raise `max_output_tokens`" in annotation
+
+
+@needs_bash
+def test_a_timeout_is_a_notice_that_says_so(tmp_path):
+    first_line = '    text = "\\n".join('
+    slow = RUNNER.replace(first_line, "    raise TimeoutError('timed out')\n" + first_line)
+    assert slow != RUNNER
+
+    result, _ = run_check(tmp_path, slow)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "::error::" not in result.stdout
+    notice = next(line for line in result.stdout.splitlines() if line.startswith("::notice::"))
+    assert "too slow" in notice and "timed out" in notice

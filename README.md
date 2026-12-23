@@ -383,7 +383,7 @@ Briefs live at `<queue>/briefs/<ID>.md` (filenames must match `^[A-Za-z0-9][A-Za
 | `code_execution` | boolean | `false` | Enables server-side Python code execution (`codeExecution` on Gemini, `code_interpreter` on Grok) |
 | `url_context` | boolean | `false` | Enables Gemini URL context tool (rejected on Grok) |
 | `search` | boolean | `false` | Enables Google Search grounding on Gemini or `web_search` on Grok |
-| `stream` | boolean | `false` | `false` = single non-streaming HTTP response (`"one piece"`), `true` = Server-Sent Events (SSE) streaming (`"streamed"`) |
+| `stream` | boolean | `false` | `false` = single non-streaming HTTP response (`"one piece"`), `true` = Server-Sent Events (SSE) streaming (`"streamed"`). Use `true` for long answers: a streamed one may take 20 minutes, one piece only 10 |
 | `max_output_tokens` | integer | `32768` | Maximum output tokens requested from the model. On Gemini, thinking counts too: when an answer is cut off, lower `thinking` or raise this |
 | `attach_max_chars` | integer | `400000` | Maximum combined characters across all attached files |
 | `attach` | list of strings | `[]` | Repo-relative UTF-8 file paths (in `mode: probe`, optional extra model IDs to probe first) |
@@ -465,7 +465,7 @@ Briefs live at `<queue>/briefs/<ID>.md` (filenames must match `^[A-Za-z0-9][A-Za
 ## Troubleshooting
 
 - **A brief failed or exited `3` — how do I inspect and retry it?**
-  Open `<queue>/answers/<ID>.failed.json` to inspect `error`, `service_busy`, `attempts`, and any saved `partial_responses` or `empty_responses`. A failed attempt leaves the current fingerprint due: simply re-run `review-ledger brief run` (in Actions, dispatch the approved commit with the brief ID). Only an answer that was cut off (`finish reason MAX_TOKENS` on Gemini, `max_output_tokens` on Grok) needs a change first: lower `thinking` or raise `max_output_tokens` in the brief. Once a later run succeeds, `review-ledger` automatically removes the stale `<ID>.failed.json`.
+  Open `<queue>/answers/<ID>.failed.json` to inspect `error`, `service_busy`, `attempts`, and any saved `partial_responses` or `empty_responses`. A failed attempt leaves the current fingerprint due: simply re-run `review-ledger brief run` (in Actions, dispatch the approved commit with the brief ID). An answer that was cut off (`finish reason MAX_TOKENS` on Gemini, `max_output_tokens` on Grok) needs a change first: lower `thinking` or raise `max_output_tokens` in the brief. Once a later run succeeds, `review-ledger` automatically removes the stale `<ID>.failed.json`.
 - **The LLM returned malformed JSON in an immutable answer — how do I keep `triage scan` green?**
   Do not edit the recorded answer in place. Compute its SHA-256 (`sha256sum path/to/file.md`) and add an entry to an allowlist kept outside the reviewed repository, passed with `--known PATH` (see [`examples/known-invalid.json`](https://github.com/javadzareei/review-ledger/blob/main/examples/known-invalid.json)). `triage scan` pins the normalized path (relative paths start at the working directory) and the exact 64-hex SHA-256. Copying or editing the record invalidates the exception.
 - **Exit code `2` on `brief run`:**

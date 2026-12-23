@@ -47,6 +47,7 @@ _PLAIN_ITEM = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*", re.ASCII)
 # tests/test_brief_new.py compares them.
 _SETTINGS = """\
 thinking: low
+stream: true
 code_execution: false
 max_output_tokens: 32768
 """
