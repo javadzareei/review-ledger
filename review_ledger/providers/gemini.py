@@ -34,7 +34,7 @@ from review_ledger.providers.base import (
 API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 TERMS_URL = "https://ai.google.dev/gemini-api/terms"
 
-START_TIMEOUT: float = 600.0    # Streamed answers: max wait for the first data, as for one piece
+START_TIMEOUT: float = 600.0    # Streamed answers: max wait for the first output, as for one piece
 IDLE_TIMEOUT: float = 240.0     # Streamed answers: max silence between chunks after that
 TOTAL_TIMEOUT: float = 1200.0   # Streamed answers: max wall time for one answer
 ANSWER_TIMEOUT: float = 600.0   # One-piece answers (default): max wait for the whole answer
@@ -238,7 +238,10 @@ def call_stream(
     try:
         with urllib.request.urlopen(req, timeout=min(start_timeout, total_timeout)) as resp:
             try:
-                for raw in response_lines(resp, t0 + total_timeout, idle_timeout, start_timeout):
+                for raw in response_lines(
+                    resp, t0 + total_timeout, idle_timeout,
+                    lambda: None if chunks else t0 + start_timeout,
+                ):
                     line = raw.decode("utf-8").rstrip("\r\n")
                     if line.startswith("data:"):
                         chunk = json.loads(line[5:].strip())

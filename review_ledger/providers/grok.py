@@ -43,13 +43,15 @@ TERMS_URL = "https://x.ai/legal/terms-of-service-enterprise"
 USER_AGENT = f"review-ledger/{__version__}"
 USD_TICKS_PER_DOLLAR: float = 1e10
 
-START_TIMEOUT: float = 600.0    # Streamed answers: max wait for the first data, as for one piece
+START_TIMEOUT: float = 600.0    # Streamed answers: max wait for the first output, as for one piece
 IDLE_TIMEOUT: float = 240.0     # Streamed answers: max silence between SSE events after that
 TOTAL_TIMEOUT: float = 1200.0   # Streamed answers: max wall time for one answer
 ANSWER_TIMEOUT: float = 600.0   # One-piece answers (default): max wait for the whole answer
 PROBE_MAX_MODELS: int = 8
 PROBE_TIMEOUT: float = 120.0
 LIST_TIMEOUT: float = 60.0
+# Events that only acknowledge the request; the model has not produced anything yet.
+NO_OUTPUT_YET: frozenset[str] = frozenset({"response.created", "response.queued", "response.in_progress"})
 
 _REASONING_EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh"})
 _GROK_MODEL_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z", re.ASCII)
@@ -330,7 +332,11 @@ def call_stream(
     try:
         with urllib.request.urlopen(req, timeout=min(start_timeout, total_timeout)) as resp:
             try:
-                for raw in response_lines(resp, t0 + total_timeout, idle_timeout, start_timeout):
+                for raw in response_lines(
+                    resp, t0 + total_timeout, idle_timeout,
+                    lambda: t0 + start_timeout
+                    if all(c.get("type") in NO_OUTPUT_YET for c in chunks) else None,
+                ):
                     line = raw.decode("utf-8").rstrip("\r\n")
                     if line.startswith("data:"):
                         data_str = line[5:].strip()

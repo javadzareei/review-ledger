@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,6 +19,7 @@ GEMINI_EVENTS = [
 ]
 GROK_EVENTS = [
     {"type": "response.created", "response": {"id": "r", "status": "in_progress"}},
+    {"type": "response.output_text.delta", "delta": "Hello."},
     {"type": "response.completed", "response": {"id": "r", "status": "completed", "output": []}},
 ]
 IDLE = 0.4
@@ -25,9 +27,13 @@ IDLE = 0.4
 
 @contextmanager
 def server(
-    events: list[dict], *, before_headers: float = 0, before_first: float = 0, before_second: float = 0,
+    events: list[dict],
+    *,
+    before_headers: float = 0,
+    before_event: tuple[int, float] = (0, 0),
+    greeting: bytes = b"",
 ) -> Iterator[str]:
-    """Serve ``events`` as server-sent events, with silence at the given places."""
+    """Serve ``events`` as server-sent events, silent for a while before the headers or before one event."""
     done = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
@@ -37,9 +43,10 @@ def server(
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
+            self.wfile.write(greeting)
             self.wfile.flush()
-            for event, silence in zip(events, (before_first, before_second), strict=True):
-                if done.wait(silence):
+            for index, event in enumerate(events):
+                if index == before_event[0] and done.wait(before_event[1]):
                     return
                 self.wfile.write(b"data: " + json.dumps(event).encode() + b"\n\n")
                 self.wfile.flush()
@@ -70,28 +77,48 @@ def direct_connection(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("no_proxy", "127.0.0.1")
 
 
+LATE = {
+    "before the headers": {"before_headers": 3 * IDLE},
+    "before the first event": {"before_event": (0, 3 * IDLE)},
+    "after a comment": {"before_event": (0, 3 * IDLE), "greeting": b": queued\n\n"},
+}
+
+
 @PROVIDERS
-@pytest.mark.parametrize("place", ["before_headers", "before_first"])
+@pytest.mark.parametrize("silence", LATE.values(), ids=LATE)
 def test_a_late_start_is_not_silence(
-    call_stream: Callable[..., list[dict]], events: list[dict], place: str,
+    call_stream: Callable[..., list[dict]], events: list[dict], silence: dict,
 ) -> None:
-    with server(events, **{place: 3 * IDLE}) as url:
+    with server(events, **silence) as url:
         assert call_stream(url, "k", {}, idle_timeout=IDLE, total_timeout=30) == events
 
 
+def test_an_acknowledgement_is_not_output_yet() -> None:
+    with server(GROK_EVENTS, before_event=(1, 3 * IDLE)) as url:
+        assert grok.call_stream(url, "k", {}, idle_timeout=IDLE, total_timeout=30) == GROK_EVENTS
+
+
 @PROVIDERS
-def test_silence_after_the_first_data_still_ends_the_stream(
+def test_silence_after_the_first_output_ends_the_stream(
     call_stream: Callable[..., list[dict]], events: list[dict],
 ) -> None:
-    with server(events, before_second=30) as url, pytest.raises(ApiError) as caught:
+    last = len(events) - 1
+    start = time.monotonic()
+    with server(events, before_event=(last, 30)) as url, pytest.raises(ApiError) as caught:
         call_stream(url, "k", {}, idle_timeout=IDLE, total_timeout=30)
-    assert caught.value.busy and caught.value.partial == events[:1]
+    assert caught.value.busy and caught.value.partial == events[:last]
+    assert time.monotonic() - start < 10
 
 
 @PROVIDERS
-def test_the_wait_for_the_first_data_is_limited_too(
+def test_the_wait_for_the_first_output_has_one_limit(
     call_stream: Callable[..., list[dict]], events: list[dict],
 ) -> None:
-    with server(events, before_first=30) as url, pytest.raises(ApiError) as caught:
-        call_stream(url, "k", {}, idle_timeout=IDLE, total_timeout=30, start_timeout=IDLE)
-    assert caught.value.busy and not caught.value.partial
+    """The time before the headers counts too."""
+    start = time.monotonic()
+    with (
+        server(events, before_headers=0.9, before_event=(0, 30)) as url,
+        pytest.raises((ApiError, TimeoutError)),
+    ):
+        call_stream(url, "k", {}, idle_timeout=IDLE, total_timeout=30, start_timeout=1)
+    assert time.monotonic() - start < 1.7
