@@ -55,10 +55,12 @@ from review_ledger.providers import (
     transport_module,
     utc_now,
 )
-from review_ledger.providers.base import remaining_seconds
+from review_ledger.providers.base import ProviderResult, remaining_seconds
 
 BRIEF_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,80}\Z", re.ASCII)
 MODEL_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}\Z", re.ASCII)
+#: Finish reasons of an answer that the brief's ``max_output_tokens`` cut off (Gemini, Grok).
+OUTPUT_LIMIT_REASONS: frozenset[str] = frozenset({"MAX_TOKENS", "max_output_tokens"})
 DEFAULT_QUEUE = "reviews/queue"
 DEFAULT_PROVIDER = "gemini"
 DEFAULT_SYSTEM = (
@@ -177,6 +179,18 @@ def _check_limit(value: Any, name: str, *, whole: bool = False) -> None:
     """Raise ``BriefError`` unless ``value`` is a finite number above zero."""
     if not _reported(value) or (whole and not isinstance(value, int)):
         raise BriefError(f"{name} must be a positive {'integer' if whole else 'number'}")
+
+
+def _output_limit_note(candidate: ProviderResult) -> str:
+    """Say what used up the output limit and which settings of the brief change that."""
+    config = candidate.generation_config if isinstance(candidate.generation_config, dict) else {}
+    usage = candidate.usage if isinstance(candidate.usage, dict) else {}
+    limit = _reported(config.get("maxOutputTokens", config.get("max_output_tokens")))
+    thinking = _reported(usage.get("thoughtsTokenCount", usage.get("reasoning_tokens")))
+    note = "the output limit" if limit is None else f"the output limit of {limit} tokens"
+    if thinking:
+        note += f" and used {thinking} tokens for thinking"
+    return f": it reached {note}. Lower `thinking` or raise `max_output_tokens` in the brief"
 
 
 @dataclass
@@ -1285,7 +1299,7 @@ def run_answer(
         finish = candidate.summary.get("finish_reason")
         completion = candidate.completion or (
             "refused" if candidate.block_reason else
-            "truncated" if finish in {"MAX_TOKENS", "max_output_tokens"} else
+            "truncated" if finish in OUTPUT_LIMIT_REASONS else
             "complete" if finish in {"STOP", "completed"} and candidate.text.strip() else
             "failed"
         )
@@ -1311,6 +1325,8 @@ def run_answer(
             else f"empty answer (finish reason {finish})" if not candidate.text.strip()
             else f"{completion} answer (finish reason {finish})"
         )
+        if finish in OUTPUT_LIMIT_REASONS and not candidate.block_reason:
+            why += _output_limit_note(candidate)
         ends.append(False)
         empties.append({"model": model, "error": why, "response": safe_chunks})
         log.append({"model": model, "result": why})

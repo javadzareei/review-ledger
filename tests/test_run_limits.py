@@ -152,6 +152,36 @@ class RunLimitTests(unittest.TestCase):
         self.assertEqual((self.sent, self.answered()), (2, ["A"]))
         self.assertIn("used 200 tokens", out)
 
+    def test_a_cut_off_answer_says_what_used_the_output_limit(self) -> None:
+        gemini_cut = copy.deepcopy(GEMINI_ANSWER)
+        gemini_cut["candidates"][0]["finishReason"] = "MAX_TOKENS"
+        gemini_cut["usageMetadata"]["thoughtsTokenCount"] = 30
+        grok_cut = {
+            **GROK_ANSWER,
+            "status": "incomplete",
+            "incomplete_details": {"reason": "max_output_tokens"},
+            "usage": {**GROK_ANSWER["usage"], "output_tokens_details": {"reasoning_tokens": 30}},
+        }
+        advice = "Lower `thinking` or raise `max_output_tokens` in the brief"
+        cases = [
+            ("gemini", gemini_cut, "MAX_TOKENS", " and used 30 tokens for thinking"),
+            ("grok", grok_cut, "max_output_tokens", " and used 30 tokens for thinking"),
+            ("gemini", without_usage(gemini_cut), "MAX_TOKENS", ""),
+        ]
+        for provider, answer, reason, thinking in cases:
+            with self.subTest(provider=provider, thinking=thinking):
+                self.setUp()
+                self.add_briefs("A", extra="max_output_tokens: 50\n")
+                code, out, err = self.run_queue(provider, [answer])
+                self.assertEqual((code, self.answered()), (1, []))
+                failed = json.loads((self.queue / "answers" / "A.failed.json").read_text(encoding="utf-8"))
+                self.assertEqual(
+                    failed["error"],
+                    f"truncated answer (finish reason {reason}): "
+                    f"it reached the output limit of 50 tokens{thinking}. {advice}",
+                )
+                self.assertIn(advice, out + err)
+
     def test_retries_count_what_a_broken_stream_reported(self) -> None:
         self.add_briefs("A", "B", extra="stream: true\n")
         half = {"candidates": [], "usageMetadata": {"totalTokenCount": 70}}

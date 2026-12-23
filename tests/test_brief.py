@@ -537,7 +537,11 @@ class QueueTests(unittest.TestCase):
         }
         self.assertEqual(self.run_main([thought_only]), 1)
         failed = json.loads((self.queue / "answers" / "T1.failed.json").read_text(encoding="utf-8"))
-        self.assertEqual(failed["error"], "empty answer (finish reason MAX_TOKENS)")
+        self.assertEqual(
+            failed["error"],
+            "empty answer (finish reason MAX_TOKENS): it reached the output limit of 1000 tokens. "
+            "Lower `thinking` or raise `max_output_tokens` in the brief",
+        )
         self.assertFalse((self.queue / "answers" / "T1.md").exists())
 
     def test_no_request_after_the_run_budget(self) -> None:

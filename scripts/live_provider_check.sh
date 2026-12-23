@@ -24,9 +24,10 @@ send() { # $1 = brief, $2 = model, $3 = policy
     exit 0
   fi
   if [[ "$status" != 0 ]]; then
-    local hint=""
-    [[ "$status" != 1 ]] || hint=" Is the model in the README still open to new users?"
-    echo "::error::$1 failed on $2 with exit code $status.$hint"
+    local why=""
+    why="$(python -c 'import json, sys; print(" ".join(json.load(open(sys.argv[1]))["error"].split()))' \
+      "$answers/$1.failed.json" 2>/dev/null)" || true
+    echo "::error::$1 failed on $2 with exit code $status. ${why:-The log above says why.}"
     exit "$status"
   fi
   echo "- $1: answered by \`$2\`" >> "$summary"

@@ -49,8 +49,8 @@ def test_briefs_policies_and_models_come_from_the_quickstart(tmp_path):
     assert len(models) == 2 and models[0] != models[1]
 
 
-@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs bash")
-def test_the_check_runs_in_actions_with_canned_answers(tmp_path):
+def run_check(tmp_path: Path, runner: str) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Run the whole check in a copy of the repository and return its result and the step summary."""
     clone, bin_dir = tmp_path / "repo", tmp_path / "bin"
     bin_dir.mkdir()
     for directory in ("review_ledger", "examples", "scripts"):
@@ -58,7 +58,7 @@ def test_the_check_runs_in_actions_with_canned_answers(tmp_path):
     shutil.copy(REPO / "README.md", clone)
     for args in (["init", "-q"], ["add", "."], [*IDENTITY, "commit", "-q", "-m", "t"]):
         subprocess.run(["git", *args], cwd=clone, check=True)
-    (tmp_path / "runner.py").write_text(RUNNER, encoding="utf-8")
+    (tmp_path / "runner.py").write_text(runner, encoding="utf-8")
     python = bin_dir / "python"  # Runs `python -m review_ledger` with only the HTTP call replaced.
     python.write_text(
         f"""#!/bin/sh
@@ -79,6 +79,15 @@ exec "{sys.executable}" "$@"
         ["bash", "scripts/live_provider_check.sh"],
         cwd=clone, env=env, capture_output=True, text=True, check=False, timeout=60,
     )
+    return result, summary
+
+
+needs_bash = pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs bash")
+
+
+@needs_bash
+def test_the_check_runs_in_actions_with_canned_answers(tmp_path):
+    result, summary = run_check(tmp_path, RUNNER)
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "::warning::" not in result.stdout
@@ -87,3 +96,16 @@ exec "{sys.executable}" "$@"
     assert f"- REV-001: answered by `{models[0]}`" in report
     assert f"- CHK-001: answered by `{models[1]}`" in report
     assert "3 findings: 1 accepted" in report
+
+
+@needs_bash
+def test_a_cut_off_answer_fails_the_check_and_says_why(tmp_path):
+    cut = RUNNER.replace('"finishReason": "STOP"', '"finishReason": "MAX_TOKENS"')
+    assert cut != RUNNER
+
+    result, _ = run_check(tmp_path, cut)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    annotation = next(line for line in result.stdout.splitlines() if line.startswith("::error::"))
+    assert "REV-001 failed" in annotation and "truncated answer (finish reason MAX_TOKENS)" in annotation
+    assert "raise `max_output_tokens`" in annotation

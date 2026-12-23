@@ -46,9 +46,9 @@ _PLAIN_ITEM = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*", re.ASCII)
 # The same text as examples/briefs/REV-001.md and CHK-001.md, without the notes for editing by hand.
 # tests/test_brief_new.py compares them.
 _SETTINGS = """\
-thinking: medium
+thinking: low
 code_execution: false
-max_output_tokens: 16384
+max_output_tokens: 32768
 """
 _FINDING_FIELDS = """\
   - `file_line`: `"path"`, `"path:line"`, `"path:start-end"`, or `"none"`
