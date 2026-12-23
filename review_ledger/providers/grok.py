@@ -43,7 +43,8 @@ TERMS_URL = "https://x.ai/legal/terms-of-service-enterprise"
 USER_AGENT = f"review-ledger/{__version__}"
 USD_TICKS_PER_DOLLAR: float = 1e10
 
-IDLE_TIMEOUT: float = 240.0     # Streamed answers: max silence between SSE events
+START_TIMEOUT: float = 600.0    # Streamed answers: max wait for the first data, as for one piece
+IDLE_TIMEOUT: float = 240.0     # Streamed answers: max silence between SSE events after that
 TOTAL_TIMEOUT: float = 1200.0   # Streamed answers: max wall time for one answer
 ANSWER_TIMEOUT: float = 600.0   # One-piece answers (default): max wait for the whole answer
 PROBE_MAX_MODELS: int = 8
@@ -309,6 +310,7 @@ def call_stream(
     body: dict[str, Any],
     idle_timeout: float = IDLE_TIMEOUT,
     total_timeout: float = TOTAL_TIMEOUT,
+    start_timeout: float = START_TIMEOUT,
 ) -> list[dict[str, Any]]:
     """Call ``POST /v1/responses`` with ``stream: true`` and return all received SSE events.
 
@@ -326,9 +328,9 @@ def call_stream(
     t0 = time.monotonic()
     terminal_seen = False
     try:
-        with urllib.request.urlopen(req, timeout=idle_timeout) as resp:
+        with urllib.request.urlopen(req, timeout=min(start_timeout, total_timeout)) as resp:
             try:
-                for raw in response_lines(resp, t0 + total_timeout, idle_timeout):
+                for raw in response_lines(resp, t0 + total_timeout, idle_timeout, start_timeout):
                     line = raw.decode("utf-8").rstrip("\r\n")
                     if line.startswith("data:"):
                         data_str = line[5:].strip()

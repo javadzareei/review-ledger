@@ -185,9 +185,13 @@ def clamp_timeout(
 
 
 def response_blocks(
-    response: HTTPResponse, deadline: float, idle_timeout: float,
+    response: HTTPResponse, deadline: float, idle_timeout: float, first_timeout: float | None = None,
 ) -> Iterator[bytes]:
-    """Read bounded blocks under an absolute deadline and a per-read idle timeout."""
+    """Read bounded blocks under an absolute deadline and a per-read idle timeout.
+
+    ``first_timeout`` replaces the idle timeout until the first block has arrived.
+    """
+    wait = idle_timeout if first_timeout is None else first_timeout
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -196,7 +200,7 @@ def response_blocks(
         reader = getattr(response, "fp", None)
         socket = getattr(getattr(reader, "raw", None), "_sock", None)
         if socket is not None:
-            socket.settimeout(min(idle_timeout, remaining))
+            socket.settimeout(min(wait, remaining))
         read = getattr(response, "read1", None)
         if read is None:
             block = response.read()
@@ -210,11 +214,12 @@ def response_blocks(
             raise TimeoutError("response read exceeded its deadline")
         if not block:
             return
+        wait = idle_timeout
         yield block
 
 
 def response_lines(
-    response: HTTPResponse, deadline: float, idle_timeout: float,
+    response: HTTPResponse, deadline: float, idle_timeout: float, first_timeout: float | None = None,
 ) -> Iterator[bytes]:
     """Yield SSE lines while retaining partial events at response block boundaries."""
     if not hasattr(response, "read1"):
@@ -226,7 +231,7 @@ def response_lines(
             yield line
         return
     pending = bytearray()
-    for block in response_blocks(response, deadline, idle_timeout):
+    for block in response_blocks(response, deadline, idle_timeout, first_timeout):
         start = 0
         while (end := block.find(b"\n", start)) >= 0:
             pending.extend(block[start:end + 1])

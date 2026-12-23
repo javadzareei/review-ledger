@@ -395,7 +395,7 @@ Briefs live at `<queue>/briefs/<ID>.md` (filenames must match `^[A-Za-z0-9][A-Za
 | Batch size (`--max`) | `3` briefs / run | Must be `>= 1`; excess due briefs remain queued for the next run |
 | Wall-clock run budget (`--budget-minutes`) | `40` minutes | Must be finite and `>= 0`; requests are skipped with exit `3` if fewer than `30 s` remain (`MIN_REQUEST_TIMEOUT`) |
 | Tokens and cost of a run (`--max-tokens-per-run`, `--max-cost-usd`) | no limit | Checked before each brief, so one brief can pass it ([details](#cost-provider-terms-and-security)) |
-| Provider request timeouts | `600 s` one-piece; `1200 s` total / `240 s` idle streamed | Shared defaults across `gemini` and `grok`, clamped to remaining run budget; probe timeout `120 s`, list timeout `60 s` |
+| Provider request timeouts | `600 s` one-piece; streamed `600 s` until the first data, then `240 s` idle, `1200 s` in total | Shared defaults across `gemini` and `grok`, clamped to remaining run budget; probe timeout `120 s`, list timeout `60 s` |
 | Retries per model | `3` tries, max wait `90 s` | Retries HTTP `429` and `5xx`, honoring server `Retry-After` / `retryDelay`; drops/timeouts fall through to next fallback model |
 | `attach_max_chars` | `400,000` chars | Combined length across all files in `attach:` |
 | `max_output_tokens` | `32,768` tokens | Configurable per brief |
