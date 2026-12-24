@@ -67,6 +67,10 @@ Instead of trusting one AI review or reading every line of every model response,
   reviews/** -text
   ```
 
+  If `git status` also lists records after you add the lines, their line endings on disk differ from the stored ones, and only one version
+  matches the other records. Run `review-ledger triage triage FINDINGS CHECKS` on the pair before you commit: if it
+  works, commit the file as it is, otherwise take the stored one back with `git checkout -- FILE`.
+
   Git for Windows changes line endings on checkout by default. Changed bytes have another SHA-256, so records stop
   matching each other and `--skip-same-as` sends an unchanged brief again. `reviews/` stands for the folder that holds
   your queue and your records: Git then leaves their bytes alone, also when a file was saved with Windows line endings.
