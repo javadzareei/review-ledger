@@ -54,7 +54,6 @@ jobs:
           review-ledger triage check examples/records/REV-001.findings.md examples/records/CHK-001.checks.md
           review-ledger triage scan examples/records
           review-ledger triage answer examples/records/REV-001.findings.md --id REV-001 --commit a1b2c3d
-
   distributions:
     runs-on: ubuntu-latest
     steps:

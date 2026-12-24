@@ -59,9 +59,17 @@ Instead of trusting one AI review or reading every line of every model response,
 
 - **Python 3.11+** (no third-party runtime dependencies).
 - **`git`** on `PATH` (required for `--skip-same-as` deduplication, `--revision` runs, and the GitHub Actions workflow templates).
-- **On Windows**, add the line `* text=auto eol=lf` to the `.gitattributes` file of the repository you review, before you
-  store records there. Git for Windows changes line endings on checkout by default. Changed bytes have another SHA-256, so
-  records stop matching each other and `--skip-same-as` sends an unchanged brief again.
+- **On Windows**, put these two lines into the `.gitattributes` file of the repository you review, commit them, and
+  clone the repository again, because files that are already on disk keep their old line endings:
+
+  ```
+  * text=auto eol=lf
+  reviews/** -text
+  ```
+
+  Git for Windows changes line endings on checkout by default. Changed bytes have another SHA-256, so records stop
+  matching each other and `--skip-same-as` sends an unchanged brief again. `reviews/` stands for the folder that holds
+  your queue and your records: Git then leaves their bytes alone, also when a file was saved with Windows line endings.
 
 ## Installation
 
