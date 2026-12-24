@@ -6,7 +6,8 @@
 # output Google may use and people may read: https://ai.google.dev/gemini-api/terms
 #
 # The key is the secret GEMINI_API_KEY of the environment "live-provider", which only main may use. Without it the
-# job says so and stops. A busy service or a used-up free quota (exit code 3) is a notice, not a failure.
+# job says so and stops. When a model is busy or its free quota is used up (exit code 3), the next one is asked.
+# If none is left, that is a notice and not a failure.
 
 name: Live provider check
 
@@ -26,7 +27,7 @@ jobs:
   gemini:
     if: github.repository == 'javadzareei/review-ledger' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 110 # five answers with 20 minutes each, and the rest
     environment: live-provider
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

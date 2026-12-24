@@ -25,6 +25,8 @@ FILES = (
     "review_ledger/_sarif.py",
     "review_ledger/brief.py",
 )
+#: Asked only when a model of the quickstart is busy, which can last for days on the free tier.
+SPARE_MODEL = "gemini-3.5-flash-lite"
 
 
 def replace(text: str, old: str, new: str) -> str:
@@ -64,6 +66,7 @@ def write(out: Path, week: int, root: Path = ROOT) -> str:
     models = [
         first_match(r'^export REVIEW_LEDGER_MODEL="(gemini-[\w.-]+)"$', readme),
         first_match(r'^review-ledger brief run --only CHK-001 .*--model "(gemini-[\w.-]+)"$', readme),
+        SPARE_MODEL,
     ]
     (out / "models.txt").write_text("\n".join(models) + "\n", encoding="utf-8")
     return file

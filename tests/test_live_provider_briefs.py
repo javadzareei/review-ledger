@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,7 +47,7 @@ def test_briefs_policies_and_models_come_from_the_quickstart(tmp_path):
         policy = json.loads((out / "policy-2.json").read_text())
         assert sorted(policy["attachments"]) == sorted(meta["attach"])
     models = (out / "models.txt").read_text().split()
-    assert len(models) == 2 and models[0] != models[1]
+    assert len(models) == len(set(models)) == 3 and models[2] == script.SPARE_MODEL
 
 
 def run_check(tmp_path: Path, runner: str) -> tuple[subprocess.CompletedProcess[str], Path]:
@@ -121,5 +122,28 @@ def test_a_timeout_is_a_notice_that_says_so(tmp_path):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "::error::" not in result.stdout
-    notice = next(line for line in result.stdout.splitlines() if line.startswith("::notice::"))
-    assert "too slow" in notice and "timed out" in notice
+    *busy, last = [line for line in result.stdout.splitlines() if line.startswith("::notice::")]
+    models = next(tmp_path.glob("live-provider-*/models.txt")).read_text().split()
+    assert [line.split()[0].removeprefix("::notice::") for line in busy] == models
+    assert all("too slow" in line and "timed out" in line for line in busy)
+    assert "No model answered REV-001" in last
+
+
+@needs_bash
+@pytest.mark.parametrize(("busy", "reviewer", "checker"), [(0, 1, 2), (1, 0, 2)])
+def test_another_model_answers_when_one_is_busy(tmp_path, busy, reviewer, checker):
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    before = ('export REVIEW_LEDGER_MODEL="', '--only CHK-001 .*--model "')[busy]
+    name = re.search(before + r"(gemini-[\w.-]+)", readme).group(1)
+    first_line = '    text = "\\n".join('
+    fail = f"    if {name!r} in url:\n        raise TimeoutError\n"
+    runner = RUNNER.replace(first_line, fail + first_line)
+    assert runner != RUNNER
+
+    result, summary = run_check(tmp_path, runner)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    models = next(tmp_path.glob("live-provider-*/models.txt")).read_text().split()
+    report = summary.read_text(encoding="utf-8")
+    assert f"- REV-001: answered by `{models[reviewer]}`" in report
+    assert f"- CHK-001: answered by `{models[checker]}`" in report
