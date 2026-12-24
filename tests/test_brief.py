@@ -1356,7 +1356,7 @@ class AgRlBriefRegressionTests(unittest.TestCase):
             (queue / "answers").mkdir(parents=True)
             b1 = queue / "briefs/B1.md"
             original_text = "---\nmodel: m1\n---\nOriginal prompt\n"
-            b1.write_text(original_text, encoding="utf-8")
+            b1.write_text(original_text, encoding="utf-8", newline="\n")
             expected_sha = brief.sha256_bytes(original_text.encode("utf-8"))
 
             # (a) 0-byte answer file is still due

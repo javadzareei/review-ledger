@@ -18,9 +18,9 @@ from tests.test_triage import CHECKS, FINDINGS, record
 
 
 def put(path: Path, text: str) -> Path:
-    """Write a UTF-8 test fixture and return its path."""
+    """Write a UTF-8 test fixture with LF line endings on every system and return its path."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    path.write_text(text, encoding="utf-8", newline="\n")
     return path
 
 

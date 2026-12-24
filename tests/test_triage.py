@@ -180,7 +180,7 @@ class LoadAndFenceTests(unittest.TestCase):
             older = copy.deepcopy(FINDINGS)
             older["findings"] = older["findings"][:1]
             text = record(older, "First try.\n```json\n{not json\n```\n") + record(FINDINGS)
-            p.write_text(text, encoding="utf-8")
+            p.write_text(text, encoding="utf-8", newline="\n")
             doc, sha = triage.load(p)
             self.assertEqual(len(doc["findings"]), 4)
             self.assertEqual(sha, hashlib.sha256(text.encode()).hexdigest())
@@ -507,7 +507,7 @@ class ScanTests(unittest.TestCase):
 
     def test_known_invalid_record_is_reported_not_failed(self) -> None:
         with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
+            root = Path(d).resolve()  # the tool prints resolved paths
             broken = copy.deepcopy(FINDINGS)
             del broken["reader"]
             rec = root / "REV-12.md"

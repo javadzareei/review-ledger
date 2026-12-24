@@ -171,6 +171,7 @@ class UnknownKeyTests(unittest.TestCase):
 
 
 class NoFollowTests(unittest.TestCase):
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs os.mkfifo, which Windows does not have")
     def test_links_anywhere_below_the_root_are_refused(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -189,6 +190,7 @@ class NoFollowTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not a regular file"):
                 read_no_follow(root, "fifo")
 
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "needs O_NOFOLLOW, which Windows does not have")
     def test_a_link_swapped_in_after_the_checks_is_not_read(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -210,6 +212,7 @@ class NoFollowTests(unittest.TestCase):
 
 
 class QueueLockTests(unittest.TestCase):
+    @unittest.skipUnless(hasattr(os, "getuid"), "needs os.getuid, which Windows does not have")
     def test_lock_uses_a_private_runtime_folder(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             os.chmod(td, 0o700)
@@ -221,6 +224,7 @@ class QueueLockTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": td}):
                 self.assertNotEqual(brief._lock_dir(os.getuid() + 1), Path(td))
 
+    @unittest.skipUnless(hasattr(os, "getuid"), "needs os.getuid, which Windows does not have")
     def test_a_lock_owned_by_someone_else_is_reported(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             queue = Path(td) / "q"
