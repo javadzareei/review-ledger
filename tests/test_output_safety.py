@@ -163,7 +163,13 @@ class UnknownKeyTests(unittest.TestCase):
     def test_exported_schemas_are_closed(self) -> None:
         import jsonschema
         for name, schema in triage.export_schemas(legacy=True).items():
-            doc = copy.deepcopy(FINDINGS if name == triage.FINDINGS_SCHEMA else CHECKS)
+            decided = {
+                "schema": "review-decisions/1", "review_id": "REV-9", "findings_sha256": "a" * 64,
+                "decisions": [{"finding_id": "F1", "decision": "accepted", "decided_by": "Ada",
+                               "decided_at": "2026-12-01T09:00:00Z"}],
+            }
+            fixtures = {triage.FINDINGS_SCHEMA: FINDINGS, triage.CHECKS_SCHEMA: CHECKS}
+            doc = copy.deepcopy(fixtures.get(name, decided))
             jsonschema.Draft202012Validator(schema).validate(doc)
             doc["extra"] = 1
             with self.subTest(name=name), self.assertRaises(jsonschema.ValidationError):

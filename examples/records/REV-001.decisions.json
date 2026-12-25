@@ -1,0 +1,35 @@
+{
+  "schema": "review-decisions/1",
+  "review_id": "REV-001",
+  "findings_sha256": "d285e9e028637d61ea915363f47ed641b835d045d1bb9b9e9076483a4e02386d",
+  "decisions": [
+    {
+      "finding_id": "REV-001-F1",
+      "decision": "accepted",
+      "decided_by": "Ada",
+      "evidence": "a1b2c3d",
+      "decided_at": "2026-12-01T09:00:00Z"
+    },
+    {
+      "finding_id": "REV-001-F3",
+      "decision": "undecided",
+      "reason": "Ask the author whether quiet mode was meant to drop them",
+      "decided_by": "Ada",
+      "decided_at": "2026-12-01T09:05:00Z"
+    },
+    {
+      "finding_id": "REV-001-F2",
+      "decision": "rejected",
+      "reason": "The code was changed to 30s on purpose; the comment is right",
+      "decided_by": "Bo",
+      "decided_at": "2026-12-02T14:00:00Z"
+    },
+    {
+      "finding_id": "REV-001-F3",
+      "decision": "wont_fix",
+      "reason": "True, but nobody reads the pool metrics outside verbose mode",
+      "decided_by": "Ada",
+      "decided_at": "2026-12-02T14:10:00Z"
+    }
+  ]
+}

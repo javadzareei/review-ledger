@@ -95,7 +95,7 @@ class CliTests(unittest.TestCase):
         all_res = self.run_cli("triage", "schema")
         self.assertEqual(all_res.returncode, 0, all_res.stderr)
         all_doc = json.loads(all_res.stdout)
-        self.assertEqual(set(all_doc), {triage.FINDINGS_SCHEMA, triage.CHECKS_SCHEMA})
+        self.assertEqual(set(all_doc), set(triage.SCHEMAS))
         self.assertEqual(all_doc[triage.FINDINGS_SCHEMA]["$schema"], triage.JSON_SCHEMA_DRAFT)
         self.assertEqual(all_doc[triage.CHECKS_SCHEMA]["$schema"], triage.JSON_SCHEMA_DRAFT)
 

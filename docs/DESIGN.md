@@ -10,6 +10,7 @@ review_ledger/
   brief.py             # Provider-neutral brief parser, attachments, queue runner, provenance
   brief_new.py         # `brief new`: writes both briefs and the policy from file names, offline
   triage.py            # Fence parser, schema validation, pairing, deterministic spot-check, Markdown renderer
+  decisions.py         # `triage decide`: the record of what a person decided about each finding
   cli.py               # Unified CLI: `review-ledger brief ...` and `review-ledger triage ...`
   providers/
     base.py            # Provider protocol, ApiError/BriefError, deadline-aware retry helpers
@@ -122,7 +123,7 @@ Additional adapters (such as generic OpenAI-compatible or Anthropic transports) 
 
 ### Schemas
 
-Two JSON schemas are supported:
+Two JSON schemas are read from the answers of models. A third one, `review-decisions/1`, holds what a person decided ([below](#decisions-of-a-person-review-decisions1)).
 
 1. **`review-findings/1`** (Reviewer A):
    - Required top-level keys: `schema`, `review_id` (short ID matching `ID_RE`), `reader`, `subject` (`commit`, non-empty list of non-blank `files`), `findings`.
@@ -163,6 +164,36 @@ Two readers agreeing is not proof, so a `critical` finding is escalated even whe
 To preserve recorded answers without editing them, `triage scan --known PATH` accepts an allowlist pinning each malformed historical file by normalized path (relative to the working directory) and exact 64-hex SHA-256 digest. Duplicate normalized paths fail validation. The scanner reads, validates and hashes the same snapshot.
 
 The allowlist must live outside the repository under review: a list inside `--root`, or inside the Git work tree of a scanned directory, is refused, so a change under review cannot add its own exceptions. Nothing is read by default. Earlier versions read `reviews/known-invalid.json` automatically; `triage scan` now only prints a note when it finds that file. Revision scans (`--revision`) never use an allowlist.
+
+### Decisions of a person: `review-decisions/1`
+
+Findings say what a reviewer claims, checks say what a second reviewer thinks of it. Neither says what a person decided. `review-decisions/1` (`review_ledger/decisions.py`) keeps that, so that somebody can later count how often each reviewer was right.
+
+One record is one `.json` file for one findings file, by default `<review_id>.decisions.json` beside it:
+
+| Field | Rule |
+|---|---|
+| `schema`, `review_id` | `review-decisions/1`, and the `review_id` of the findings |
+| `findings_sha256` | SHA-256 of the exact bytes of the findings file; a changed file is refused |
+| `decisions` | list with at least one entry, oldest first |
+| `finding_id` | a finding of that file |
+| `decision` | `accepted`, `wont_fix`, `rejected`, `duplicate` or `undecided` |
+| `reason` | text on one line; needed for `rejected` and `wont_fix` |
+| `duplicate_of` | the finding that is kept; needed for `duplicate`, not allowed otherwise |
+| `decided_by`, `decided_at` | a name, and a UTC time such as `2026-12-25T09:30:00Z` |
+| `evidence` | optional: a commit hash or an `https://` link to the fix |
+
+**Entries are only added, and the newest entry of a finding counts.** A changed mind is a new entry, so the earlier one stays visible. `triage decide` writes only at the end of the list, and `decided_at` may not go backwards: when the last entry is ahead of this computer's clock, the new one gets the same time. In a Git work tree it also refuses to go on when an entry of the last commit is missing or changed. `triage check` and `triage scan` see one version of the file, so they cannot tell that somebody rewrote an entry and committed it; that shows in the Git diff, where an honest change only adds lines at the end.
+
+**No model decides.** Decisions are read from a `.json` file only. A block with this schema inside a Markdown answer does not count, and `triage scan` says so. Nothing is guessed from a merged pull request either.
+
+These questions were open when the format was made ([#96](https://github.com/javadzareei/review-ledger/issues/96)). Nobody had answered there yet, so the answers are ours, and the reasons are here to argue with:
+
+1. **Are four decisions enough?** No, a fifth one is needed: `wont_fix`, for a finding that is right but not worth a change. Without it such a finding ends up under `accepted`, which looks like a fix that never came, or under `rejected`, which counts a correct reviewer as wrong. A decision answers whether the finding was right (`accepted`, `wont_fix`) or wrong (`rejected`), and keeps right-but-not-useful findings apart, because a reviewer that reports many of them costs time.
+2. **Does a finding that nobody answered count against the reviewer?** No. It is left out of the share of right findings, and so is `undecided`: both say something about the people, not about the reviewer. The number of open findings belongs next to the share, so that a good share of only a few answers is not mistaken for a good reviewer.
+3. **Two reviewers report the same fault. Who gets the credit?** Both. Each has its own findings file and is judged on that file alone; which one was first is chance, because they usually run at the same time. `duplicate` is for a fault that one reviewer reports twice: it names the finding that is kept and is left out of the share, so that saying the same thing twice earns nothing. A duplicate cannot point to another duplicate, because then no finding would be kept.
+
+Not covered yet: the `new_findings` of a checks record. They live in another file with another digest, so `triage decide` refuses their IDs.
 
 ---
 
