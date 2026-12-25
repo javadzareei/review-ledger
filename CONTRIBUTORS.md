@@ -43,6 +43,18 @@ Maintainer: [@javadzareei](https://github.com/javadzareei)
 - [@mdabydeen](https://github.com/mdabydeen)
   - [#55](https://github.com/javadzareei/review-ledger/pull/55) Ignore local env and editor files
   - [#92](https://github.com/javadzareei/review-ledger/pull/92) Add extra\_deny\_attach patterns to the queue config
+- [@Ashwani219](https://github.com/Ashwani219)
+  - [#108](https://github.com/javadzareei/review-ledger/pull/108) test(triage): verify validation error messages name the broken location
+- [@maxlongartist](https://github.com/maxlongartist)
+  - [#109](https://github.com/javadzareei/review-ledger/pull/109) test(pr-comment): pin GitHub pagination, URL and timeout behavior
+- [@gavloz-dev](https://github.com/gavloz-dev)
+  - [#110](https://github.com/javadzareei/review-ledger/pull/110) test: cover five triage report details
+- [@senarais](https://github.com/senarais)
+  - [#111](https://github.com/javadzareei/review-ledger/pull/111) test: protect pull request comment summary details
+- [@KaranDev316](https://github.com/KaranDev316)
+  - [#113](https://github.com/javadzareei/review-ledger/pull/113) Make nine tests work on Windows
+  - [#114](https://github.com/javadzareei/review-ledger/pull/114) Test review record validation defaults and boundary cases
+  - [#115](https://github.com/javadzareei/review-ledger/pull/115) Clarify review record integrity and prompt injection risks
 
 ## Issues and reviews
 
