@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -257,13 +258,26 @@ def test_decide_follows_no_link_and_no_parent_path(
     assert outside.read_text(encoding="utf-8") == "{}"
 
 
-def test_a_clock_that_went_back_is_refused(findings: Path) -> None:
+def test_an_entry_from_a_clock_that_was_ahead_does_not_block_the_record(findings: Path) -> None:
     doc, sha = triage.load(findings)
     entry = {"finding_id": F1, "decision": "accepted", "decided_by": "Ada"}
     noon = dt.datetime(2026, 12, 1, 12, tzinfo=dt.UTC)
     decisions.add(record(findings), doc, sha, entry, now=noon)
-    with pytest.raises(decisions.DecisionError, match="only added at the end"):
-        decisions.add(record(findings), doc, sha, entry, now=noon - dt.timedelta(seconds=1))
+    later = {**entry, "decision": "rejected", "reason": "Not a fault"}
+    newest = decisions.add(record(findings), doc, sha, later, now=noon - dt.timedelta(days=30))
+    assert newest[F1]["decision"] == "rejected"
+    entries = json.loads(record(findings).read_text(encoding="utf-8"))["decisions"]
+    assert [item["decided_at"] for item in entries] == ["2026-12-01T12:00:00Z"] * 2
+
+
+def test_a_long_text_on_two_lines_is_refused_at_once() -> None:
+    doc = example()
+    doc["decisions"][0]["reason"] = "a" * 1_000_000 + "\n"
+    started = time.monotonic()
+    with pytest.raises(decisions.DecisionError, match="text on one line"):
+        decisions.validate(doc)
+    # The first pattern needed 10 seconds for 40,000 letters and would need hours here.
+    assert time.monotonic() - started < 5
 
 
 # ---------------------------------------------------------------- scan and the other commands

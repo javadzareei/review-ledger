@@ -38,7 +38,9 @@ _ID = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"
 _SHA256 = r"[0-9a-f]{64}"
 _TIME = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
 _EVIDENCE = r"(?:[0-9a-f]{7,64}|https://[A-Za-z0-9._~:/?#=&%+,;@-]{1,2000})"
-_LINE = r"[^\u0000-\u001f\u007f]*[^\u0000-\u0020\u007f][^\u0000-\u001f\u007f]*"
+# One line with something on it. Only spaces come before the first other sign, so there is one way to
+# read a text and a long one is refused as fast as a short one.
+_LINE = r" *[^\u0000-\u0020\u007f][^\u0000-\u001f\u007f]*"
 _TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 
@@ -198,7 +200,8 @@ def add(
 
     The record is created when it does not exist. Everything is checked before the file is written:
     the old entries, the findings file they belong to, the new entry, and that no text looks like a
-    credential. ``decided_at`` is the current UTC time.
+    credential. ``decided_at`` is the current UTC time, or the time of the last entry when that is
+    later, so an entry from a computer whose clock was ahead does not block the record.
     """
     if path.suffix.lower() != ".json":
         raise DecisionError(f"{path}: a decision record is a .json file")
@@ -217,6 +220,8 @@ def add(
         else:
             match(doc, findings, findings_sha)
         moment = (now or dt.datetime.now(dt.UTC)).astimezone(dt.UTC).strftime(_TIME_FORMAT)
+        if doc["decisions"]:
+            moment = max(moment, doc["decisions"][-1]["decided_at"])
         doc["decisions"].append({**entry, "decided_at": moment})
         newest = match(doc, findings, findings_sha)
         text = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"

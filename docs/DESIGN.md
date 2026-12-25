@@ -183,7 +183,7 @@ One record is one `.json` file for one findings file, by default `<review_id>.de
 | `decided_by`, `decided_at` | a name, and a UTC time such as `2026-12-25T09:30:00Z` |
 | `evidence` | optional: a commit hash or an `https://` link to the fix |
 
-**Entries are only added, and the newest entry of a finding counts.** A changed mind is a new entry, so the earlier one stays visible. `triage decide` writes only at the end of the list, and `decided_at` may not go backwards. In a Git work tree it also refuses to go on when an entry of the last commit is missing or changed. `triage check` and `triage scan` see one version of the file, so they cannot tell that somebody rewrote an entry and committed it; that shows in the Git diff, where an honest change only adds lines at the end.
+**Entries are only added, and the newest entry of a finding counts.** A changed mind is a new entry, so the earlier one stays visible. `triage decide` writes only at the end of the list, and `decided_at` may not go backwards: when the last entry is ahead of this computer's clock, the new one gets the same time. In a Git work tree it also refuses to go on when an entry of the last commit is missing or changed. `triage check` and `triage scan` see one version of the file, so they cannot tell that somebody rewrote an entry and committed it; that shows in the Git diff, where an honest change only adds lines at the end.
 
 **No model decides.** Decisions are read from a `.json` file only. A block with this schema inside a Markdown answer does not count, and `triage scan` says so. Nothing is guessed from a merged pull request either.
 
