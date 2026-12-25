@@ -13,6 +13,8 @@ import unittest
 from pathlib import Path
 
 from review_ledger import triage
+from review_ledger._security import SecretFilter
+from review_ledger.providers import BriefError
 
 FINDINGS = {
     "schema": "review-findings/1",
@@ -91,6 +93,50 @@ def record(doc: dict, prose: str = "Answer text.\n") -> str:
 
 class ValidateTests(unittest.TestCase):
     """Schema validation for review-findings/1 and review-checks/1."""
+
+    def test_checks_require_findings_digest_by_default(self) -> None:
+        """All four entry points must require an explicit legacy opt-in."""
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "CHK-17.json"
+            path.write_text(json.dumps(CHECKS), encoding="utf-8")
+            with self.assertRaisesRegex(triage.FormatError, "findings_sha256"):
+                triage.validate(CHECKS)
+            with self.assertRaisesRegex(triage.FormatError, "findings_sha256"):
+                triage.load(path)
+            with self.assertRaisesRegex(triage.FormatError, "findings_sha256"):
+                triage.expect_answer(path, "CHK-17")
+            with self.assertRaisesRegex(triage.FormatError, "findings_sha256"):
+                triage.triage(FINDINGS, "0" * 64, CHECKS)
+
+    def test_secret_check_after_json_decoding(self) -> None:
+        """Only the decoded content contains the synthetic database URL."""
+        doc = copy.deepcopy(FINDINGS)
+        doc["findings"][0]["claim"] = "postgres://app:" + "Zq9" * 4 + "@db.internal/app"
+        with tempfile.TemporaryDirectory() as d:
+            for suffix, text in ((".json", json.dumps(doc)), (".md", record(doc))):
+                with self.subTest(suffix=suffix):
+                    raw = text.replace("postgres:", r"postgres\u003a")
+                    SecretFilter().check(raw)
+                    path = Path(d) / ("REV-9" + suffix)
+                    path.write_text(raw, encoding="utf-8")
+                    with self.assertRaisesRegex(BriefError, "password in a URL"):
+                        triage.load(path)
+
+    def test_answer_commit_prefix_must_be_long_enough(self) -> None:
+        """Even a matching prefix can be too short."""
+        doc = copy.deepcopy(FINDINGS)
+        doc["subject"]["commit"] = "d069"
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "REV-9.json"
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            with self.assertRaisesRegex(triage.FormatError, "subject commit"):
+                triage.expect_answer(path, "REV-9", commit="d069a6f")
+
+    def test_single_line_range_is_valid(self) -> None:
+        """An inclusive range may start and end on the same line."""
+        doc = copy.deepcopy(FINDINGS)
+        doc["findings"][1]["file_line"] = "src/x.py:4-4"
+        self.assertEqual(triage.validate(doc), "review-findings/1")
 
     def test_good_objects(self) -> None:
         self.assertEqual(triage.validate(FINDINGS), "review-findings/1")
