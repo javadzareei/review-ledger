@@ -6,6 +6,7 @@ import copy
 import datetime as dt
 import hashlib
 import json
+import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -239,6 +240,21 @@ def test_decide_refuses_when_a_committed_decision_was_changed_or_dropped(
     assert decide(findings, F2, "accepted", "--by", "Ada") == 1
     assert capsys.readouterr().err.count("decisions of the last commit are missing or changed") == 2
     assert not record(findings).exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="creating links needs a privilege on Windows")
+def test_decide_follows_no_link_and_no_parent_path(
+    findings: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    outside = findings.parent / "outside.json"
+    outside.write_text("{}", encoding="utf-8")
+    record(findings).symlink_to(outside)
+    assert decide(findings, F1, "accepted", "--by", "Ada") == 1
+    assert "symbolic links are not allowed" in capsys.readouterr().err
+    escape = findings.parent / "x" / ".." / "escape.json"
+    assert decide(findings, F1, "accepted", "--by", "Ada", "-o", str(escape)) == 1
+    assert "parent traversal is not allowed" in capsys.readouterr().err
+    assert outside.read_text(encoding="utf-8") == "{}"
 
 
 def test_a_clock_that_went_back_is_refused(findings: Path) -> None:

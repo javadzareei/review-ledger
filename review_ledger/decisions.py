@@ -154,11 +154,11 @@ def summary(newest: dict[str, dict[str, Any]], findings: dict[str, Any]) -> str:
 
 def _read(path: Path) -> dict[str, Any] | None:
     """Return the record at ``path``, or ``None`` when there is none yet."""
-    checked_path(path, output=True)
-    if not path.exists():
+    target = checked_path(path, output=True)
+    if not target.exists():
         return None
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(target.read_bytes().decode("utf-8"))
     except ValueError as exc:
         raise DecisionError(f"{path}: invalid JSON: {exc}") from None
     validate(doc)
