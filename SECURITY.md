@@ -16,8 +16,10 @@ We aim to acknowledge reports within 7 days and coordinate a fix before public d
 
 ## Scope and Threat Model Notes
 
-`review-ledger` is designed around immutable audit artifacts, external attachment approval, path safety, and secret redaction. Please keep these boundaries in mind:
+`review-ledger` is designed around append-only review records, external attachment approval, path safety, and secret redaction. Please keep these boundaries in mind:
 
+- **Record integrity.** If either the saved Markdown or the raw response differs from its manifest hash, `brief run` rewrites both files from the saved attempt and continues silently. A repository writer can change both the records and the manifest. Preserve Git history, protect the branch against force pushes and require independent review of record changes.
+- **Prompt injection.** An approved attachment can contain instructions that steer a model. Delimiters help identify file content but cannot prevent a model from following those instructions. When a second reviewer sees the first answer, it can also inherit misleading instructions. Verify findings against the original source before acting on them.
 - **External attachment allowlist required.** `review-ledger brief run` requires an explicit JSON policy file outside the reviewed repository to approve exact repository-relative attachment paths; without a policy, zero attachments are approved. Built-in path-traversal, symlink, and sensitive-path checks (`.env`, `secrets/`, `*.key`, `*.pem`, `.git`) are defense-in-depth guardrails, not a substitute for reviewing approved files.
 - **Credential scanning and redaction are pattern-based.** The runner checks for configured provider keys and recognizable credential formats before sending and redacts matches from saved responses, diagnostics, and failure records. It cannot detect arbitrary confidential text, proprietary code, or personal data; inspect inputs and outputs yourself before sending or publishing them.
 - **Model output has no authority.** Prompts, model answers, triage reports, and suggested patches are untrusted review material. Agreement between reviewers is a signal for a human reviewer, never authorization to apply a patch or trust a claim automatically.

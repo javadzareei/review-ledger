@@ -1,6 +1,6 @@
 # Design and architecture
 
-`review-ledger` is organized around one core invariant: **AI review records are immutable audit artifacts stored in Git alongside cryptographic provenance.** Once written, raw answers are never edited in place.
+AI review records are **append-only by convention**. Keep raw answers unchanged in Git and record follow-up work separately. If a saved answer differs from its manifest hash, the runner restores the Markdown and raw response from the saved attempt. Because the manifest lives alongside the answers, evidence of changes to both depends on preserving Git history and protecting the branch.
 
 ## Components
 
@@ -161,7 +161,7 @@ Two readers agreeing is not proof, so a `critical` finding is escalated even whe
 
 ### SHA-256 known-invalid allowlist
 
-Because recorded answers are immutable, `triage scan --known PATH` accepts an allowlist pinning each malformed historical file by normalized path (relative to the working directory) and exact 64-hex SHA-256 digest. Duplicate normalized paths fail validation. The scanner reads, validates and hashes the same snapshot.
+To preserve recorded answers without editing them, `triage scan --known PATH` accepts an allowlist pinning each malformed historical file by normalized path (relative to the working directory) and exact 64-hex SHA-256 digest. Duplicate normalized paths fail validation. The scanner reads, validates and hashes the same snapshot.
 
 The allowlist must live outside the repository under review: a list inside `--root`, or inside the Git work tree of a scanned directory, is refused, so a change under review cannot add its own exceptions. Nothing is read by default. Earlier versions read `reviews/known-invalid.json` automatically; `triage scan` now only prints a note when it finds that file. Revision scans (`--revision`) never use an allowlist.
 
