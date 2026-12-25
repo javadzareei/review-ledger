@@ -252,6 +252,11 @@ def _plan(
     allow_dirty: bool, secrets: SecretFilter,
 ) -> tuple[ReviewPlan, list[str]]:
     """Check the files the way ``brief run`` does; return the plan and what is not committed."""
+    # The answers folder gets the same check `brief run` gives it, before anything is written:
+    # a symlinked answers folder would make the printed next commands fail at once.
+    answers_dir = checked_path(queue / "answers", queue)
+    if answers_dir.exists() and not answers_dir.is_dir():
+        raise BriefError(f"the answers path is not a folder: {answers_dir}")
     config_path = checked_path(queue / "config.json", queue)
     config = load_config(config_path) if config_path.is_file() else {}
     provider = get_provider(provider_name or config.get("provider", DEFAULT_PROVIDER)).name
