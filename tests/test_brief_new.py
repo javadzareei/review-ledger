@@ -320,6 +320,29 @@ def test_the_printed_commands_fit_another_root_and_queue(
     assert check["attach"] == ["notes/llm/answers/REV-001.md", "src/cart.py"]
 
 
+def test_a_symlinked_answers_folder_is_refused_before_anything_is_written(
+    shop: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    queue = shop / "reviews" / "queue"
+    queue.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    try:
+        (queue / "answers").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("this system does not let the test create a symbolic link")
+    policy = tmp_path / "policy.json"
+
+    assert new(shop, "src/cart.py", "--policy", str(policy)) == 2
+    assert "symbolic links are not allowed" in capsys.readouterr().err
+    assert written(shop) == [] and not policy.exists()
+
+    # A normal absent answers folder still works.
+    (queue / "answers").unlink()
+    assert new(shop, "src/cart.py", "--policy", str(policy)) == 0
+    assert written(shop) == ["CHK-001.md", "REV-001.md"] and policy.exists()
+
+
 def test_a_queue_whose_answers_could_not_be_attached_is_refused(
     shop: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
