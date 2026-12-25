@@ -945,7 +945,7 @@ class SchemaExportTests(unittest.TestCase):
 
     def test_exported_schemas_declare_draft_2020_12(self) -> None:
         exported = triage.export_schemas()
-        self.assertEqual(set(exported), {triage.FINDINGS_SCHEMA, triage.CHECKS_SCHEMA})
+        self.assertEqual(set(exported), set(triage.SCHEMAS))
         for key, schema in exported.items():
             self.assertEqual(schema["$schema"], "https://json-schema.org/draft/2020-12/schema")
             self.assertEqual(schema["title"], key)

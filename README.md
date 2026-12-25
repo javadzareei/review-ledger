@@ -53,6 +53,7 @@ Instead of trusting one AI review or reading every line of every model response,
    - Validates structured JSON findings (`review-findings/1`) from Reviewer A and verification checks (`review-checks/1`) from Reviewer B, whether stored in Markdown records or bare `.json` files.
    - Separates **Escalated** items, **Accepted** items (agreed by both reviewers and not escalated), and **Unverified (not escalated)** items (so low-severity `cannot_verify` claims are never mislabelled as accepted).
    - Binds checker verdicts to the exact findings file SHA-256 and its subject revision. Use `--legacy` to read historical unbound checks explicitly.
+   - Keeps what a person decided about each finding (`review-decisions/1`), so that you can look up later which finding was right.
    - Tolerates immutable malformed historical records via an allowlist keyed by normalized path and exact SHA-256 (`reviews/known-invalid.json`).
 
 ## Requirements
@@ -151,7 +152,7 @@ to `Accepted`, and that is the reading you save.
 
 **Why `triage triage`, and how the commands differ:**
 - `review-ledger` groups subcommands under `brief` and `triage`, so `review-ledger triage triage <findings> <checks>` invokes the `triage` pairing subcommand inside the `triage` command group (not a typo).
-- `triage check` validates that one or more files conform to `review-findings/1` or `review-checks/1` (for Markdown files with multiple schema blocks, it checks the last one).
+- `triage check` validates that one or more files conform to `review-findings/1`, `review-checks/1` or `review-decisions/1` (for Markdown files with multiple schema blocks, it checks the last one).
 - `triage answer` is stricter: for Markdown records it requires **exactly one** schema block with **no non-whitespace text after it**, and it verifies `--id` (and optionally `--commit`, a >= 7-character hex prefix of `subject.commit` for findings records).
 
 ### 2. Let a first model review a file (requires an API key)
@@ -258,6 +259,18 @@ reviewed revision until you commit them; use `--output-dir` to keep them in a se
 
 **What ties the two records together:** the checks record copies the SHA-256 of the exact findings file from its attachment header into `findings_sha256`, and the findings' `subject.commit` into `subject_commit`. `triage` refuses a pair that does not match.
 
+**Keep what you decided:** after you have read a finding, write down whether it was right.
+
+```bash
+review-ledger triage decide reviews/queue/answers/REV-001.md REV-001-F1 accepted --by Ada --evidence a1b2c3d
+review-ledger triage decide reviews/queue/answers/REV-001.md REV-001-F2 rejected --by Ada --reason "The caller already checks this"
+```
+
+This adds to `REV-001.decisions.json` beside the answer; commit that file too. If you change your mind, decide again: nothing is
+overwritten, and the newest decision counts. `triage scan` refuses the decisions if the answer they belong to has changed.
+[The format and its reasons](https://github.com/javadzareei/review-ledger/blob/main/docs/DESIGN.md#decisions-of-a-person-review-decisions1)
+are in the design notes, and [`examples/records/REV-001.decisions.json`](https://github.com/javadzareei/review-ledger/blob/main/examples/records/REV-001.decisions.json) is a small example.
+
 **Probing available models:**
 
 ```bash
@@ -356,13 +369,14 @@ Run `review-ledger --version` to print the installed version, or pass `-h` to an
 | `review-ledger brief new FILE...` | Write both briefs and the policy for a review of these files; sends nothing | `--root .`, `--queue reviews/queue`, `--policy PATH` (a new file outside the repository; printed without it), `--focus TEXT`, `--provider gemini\|grok` (default: from `config.json`, or `gemini`), `--allow-dirty` |
 | `review-ledger brief run` | Send unanswered briefs in `<queue>/briefs/` | `--root .`, `--queue reviews/queue`, `--max 3`, `--only ID`, `--skip-same-as REF`, `--budget-minutes 40`, `--max-tokens-per-run N`, `--max-cost-usd USD`, `--provider gemini\|grok`, `--model ID`, `--config PATH`, `--policy PATH`, `--revision REF`, `--output-dir PATH` |
 | `review-ledger brief probe` | List accessible models and test text + code execution (needs only the provider's API key) | `--provider gemini\|grok` (default `gemini`), `--extra-model ID` (repeatable), `--budget-minutes 40`, `--out-dir DIR`, `--id ID`, `--json` |
-| `review-ledger triage check PATH...` | Validate one or more Markdown or `.json` records | Positional `paths` (`review-findings/1` or `review-checks/1`) |
+| `review-ledger triage check PATH...` | Validate one or more Markdown or `.json` records | Positional `paths` (`review-findings/1`, `review-checks/1` or, as `.json`, `review-decisions/1`) |
+| `review-ledger triage decide FINDINGS FINDING_ID DECISION` | Add what a person decided about one finding to the decision record; `DECISION` is `accepted`, `wont_fix`, `rejected`, `duplicate` or `undecided` | `--by NAME` (required), `--reason TEXT` (needed for `rejected` and `wont_fix`), `--duplicate-of ID` (needed for `duplicate`), `--evidence COMMIT_OR_LINK`, `-o` / `--out FILE` (default `<review_id>.decisions.json` beside the findings) |
 | `review-ledger triage extract PATH -o FILE` | Extract the validated JSON object from a record | `-o` / `--out FILE` (required) |
 | `review-ledger triage triage FINDINGS CHECKS` | Pair findings (first) with checks (second) and render triage report | `--md FILE` (suppresses stdout), `--json FILE`, `--sarif FILE`, `--escalate-severities critical,high,medium`, `--sample-size 1` |
-| `review-ledger triage scan DIR...` | Scan directories, validate records, and pair checks with findings (pass answer/record dirs such as `reviews/queue/answers` or `examples/records`, not a parent dir mixing briefs or duplicate copies) | `--write` (writes `<checks-stem>.triage.md` beside checks; errors on filename collisions), `--known PATH` (allowlist kept outside the reviewed repository; none by default), `--summary-json PATH` (writes counts of validated records, paired triages, escalated items, known-invalid matches and errors as JSON; same containment and no-link checks as the Markdown reports; written even when records are invalid, not when the scan itself fails), `--escalate-severities critical,high,medium`, `--sample-size 1`; exits `1` on nonexistent/non-directory paths or invalid records |
+| `review-ledger triage scan DIR...` | Scan directories, validate records, and pair checks and decisions with findings (pass answer/record dirs such as `reviews/queue/answers` or `examples/records`, not a parent dir mixing briefs or duplicate copies) | `--write` (writes `<checks-stem>.triage.md` beside checks; errors on filename collisions), `--known PATH` (allowlist kept outside the reviewed repository; none by default), `--summary-json PATH` (writes counts of validated records, paired triages, escalated items, known-invalid matches and errors as JSON; same containment and no-link checks as the Markdown reports; written even when records are invalid, not when the scan itself fails), `--escalate-severities critical,high,medium`, `--sample-size 1`; exits `1` on nonexistent/non-directory paths or invalid records |
 | `review-ledger triage answer PATH --id ID` | Strictly validate one expected answer (single last-in-file block for Markdown) | `--id ID` (required), `--commit SHA` (optional >= 7-char hex prefix for findings) |
 | `review-ledger triage comment REPORT...` | Post one summary comment of triage JSON reports on a pull request, and edit it on later runs | `--pr N` (required to post), `--ledger-url URL`, `--key default`, `--comment-author github-actions[bot]`, `--repo OWNER/NAME`, `--api-url URL`, `--dry-run` (prints, sends nothing); needs `GITHUB_TOKEN`; exits `3` when the token may not comment |
-| `review-ledger triage schema` | Print JSON Schema Draft 2020-12 definitions for `review-findings/1` and `review-checks/1` | `--schema all\|findings\|checks` (default `all`), `--legacy` (optional unbound checks schema) |
+| `review-ledger triage schema` | Print JSON Schema Draft 2020-12 definitions for `review-findings/1`, `review-checks/1` and `review-decisions/1` | `--schema all\|findings\|checks\|decisions` (default `all`), `--legacy` (optional unbound checks schema) |
 
 ## Configuration (`<queue>/config.json`)
 

@@ -20,6 +20,7 @@ EXPECTED_EXAMPLE_SUMMARY = {
     "records_validated": 2,
     "findings_records": 1,
     "checks_records": 1,
+    "decisions_records": 0,
     "paired_triages": 1,
     "escalated_items": 4,
     "known_invalid_matches": 0,

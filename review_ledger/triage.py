@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from review_ledger import pr_comment
+from review_ledger import decisions, pr_comment
 from review_ledger._sarif import render_sarif
 from review_ledger._security import SecretFilter, checked_path, terminal_text
 from review_ledger.brief import _atomic_write_text, _git_file, _revision_files, _verify_git_ref
@@ -39,6 +39,8 @@ from review_ledger.providers import BriefError
 
 FINDINGS_SCHEMA = "review-findings/1"
 CHECKS_SCHEMA = "review-checks/1"
+#: Every record that ``validate()`` accepts. Decisions are read from ``.json`` files only.
+SCHEMAS: tuple[str, ...] = (FINDINGS_SCHEMA, CHECKS_SCHEMA, decisions.DECISIONS_SCHEMA)
 SCAN_SUMMARY_SCHEMA = "review-ledger-scan-summary/1"
 SEVERITIES: tuple[str, ...] = ("critical", "high", "medium", "low", "info")
 FINDING_VERDICTS: tuple[str, ...] = ("defect", "gap", "question", "confirmed")
@@ -236,10 +238,16 @@ def _unique(items: list[dict[str, Any]], where: str) -> None:
 
 
 def validate(doc: Any, *, legacy: bool = False) -> str:
-    """Validate a ``review-findings/1`` or ``review-checks/1`` dict and return its schema name."""
+    """Validate a findings, checks or decisions dict and return its schema name."""
     if not isinstance(doc, dict):
         raise FormatError("not a JSON object")
     schema = _text(doc, "schema", "top")
+    if schema == decisions.DECISIONS_SCHEMA:
+        try:
+            decisions.validate(doc)
+        except decisions.DecisionError as exc:
+            raise FormatError(str(exc)) from None
+        return schema
     review_id = _text(doc, "review_id", "top")
     if not ID_RE.fullmatch(review_id):
         raise FormatError(f"top: review_id {review_id!r} is not a short id")
@@ -288,7 +296,7 @@ def validate(doc: Any, *, legacy: bool = False) -> str:
         ]
         _unique(new, "new_findings")
         return schema
-    raise FormatError(f"schema must be {FINDINGS_SCHEMA} or {CHECKS_SCHEMA}, not {schema!r}")
+    raise FormatError(f"schema must be {', '.join(SCHEMAS)}, not {schema!r}")
 
 
 def _mentions_schema(text: str) -> bool:
@@ -296,11 +304,11 @@ def _mentions_schema(text: str) -> bool:
 
 
 def load(path: Path, *, legacy: bool = False) -> tuple[dict[str, Any], str]:
-    """Load and validate a findings or checks record and return ``(document, file_sha256)``.
+    """Load and validate a review record and return ``(document, file_sha256)``.
 
     A ``.json`` file must contain the JSON object directly. Any other file (such as Markdown)
-    must contain at least one fenced ``json`` or untagged block with a known schema; if more
-    than one is present, the last one is used.
+    must contain at least one fenced ``json`` or untagged block with a findings or checks schema;
+    if more than one is present, the last one is used. Decisions are read from ``.json`` only.
     """
     return _load_snapshot(path, checked_path(path).read_bytes(), legacy=legacy)
 
@@ -375,6 +383,8 @@ def expect_answer(
     commit prefix (at least 7 hex characters).
     """
     doc, sha = _load_snapshot(path, checked_path(path).read_bytes(), legacy=legacy, expected_id=review_id)
+    if doc["schema"] == decisions.DECISIONS_SCHEMA:
+        raise FormatError(f"{path}: a decision record is not the answer of a reviewer")
     if commit and doc["schema"] == FINDINGS_SCHEMA:
         got = str(doc["subject"].get("commit", "")).lower()
         want = commit.lower()
@@ -747,6 +757,7 @@ def scan(
     used: set[tuple[Path, str]] = set()
     findings: dict[str, tuple[Path, dict[str, Any], str]] = {}
     checks: dict[str, tuple[Path, dict[str, Any], str]] = {}
+    decided: dict[str, tuple[Path, dict[str, Any]]] = {}
 
     seen_paths: set[Path] = set()
     candidates: list[Path] = []
@@ -793,16 +804,25 @@ def scan(
         except (OSError, FormatError, BriefError) as exc:
             errors.append(f"{path}: {exc}")
             continue
+        is_json = path.suffix.lower() == ".json"
+        expected_id = path.stem if generated else None
         if not _mentions_schema(head):
-            continue
-        if path.suffix.lower() == ".json":
+            if decisions.DECISIONS_SCHEMA not in head:
+                continue
+            if not is_json:
+                if any(decisions.DECISIONS_SCHEMA in b.content for b in iter_json_blocks(head)):
+                    lines.append(f"ignored {path}: decisions count only in a .json file of their own")
+                continue
+        if is_json:
             try:
                 top = json.loads(head)
             except json.JSONDecodeError:
                 top = None
             else:
-                if not isinstance(top, dict) or top.get("schema") not in (FINDINGS_SCHEMA, CHECKS_SCHEMA):
+                if not isinstance(top, dict) or top.get("schema") not in SCHEMAS:
                     continue
+                if generated and top["schema"] == decisions.DECISIONS_SCHEMA:
+                    expected_id = path.stem.removesuffix(".decisions")
         else:
             unclosed = _unclosed_json_block(head)
             has_unclosed_schema = unclosed is not None and _mentions_schema(unclosed.content)
@@ -812,7 +832,7 @@ def scan(
                 continue
         try:
             doc, sha = _load_snapshot(
-                path, snapshot, legacy=legacy, expected_id=path.stem if generated else None,
+                path, snapshot, legacy=legacy, expected_id=expected_id,
             )
         except BriefError as exc:
             errors.append(f"{path}: {exc}")
@@ -833,6 +853,13 @@ def scan(
                 )
                 continue
             findings[doc["review_id"]] = (path, doc, sha)
+        elif doc["schema"] == decisions.DECISIONS_SCHEMA:
+            if doc["review_id"] in decided:
+                errors.append(
+                    f"{path}: decisions about {doc['review_id']} are also in {decided[doc['review_id']][0]}"
+                )
+                continue
+            decided[doc["review_id"]] = (path, doc)
         else:
             review_id = doc["review_id"]
             if review_id in checks:
@@ -888,6 +915,18 @@ def scan(
             md = secrets.text(render_md(report).replace("# Triage of", label, 1))
             pending.append((out, md))
 
+    for review_id, (path, ddoc) in decided.items():
+        if review_id not in findings:
+            lines.append(f"waiting {path}: no findings record {review_id} yet")
+            continue
+        _, fdoc, fsha = findings[review_id]
+        try:
+            newest = decisions.match(ddoc, fdoc, fsha)
+        except decisions.DecisionError as exc:
+            errors.append(f"{path}: {exc}")
+            continue
+        lines.append(f"decisions {review_id}: {decisions.summary(newest, fdoc)}")
+
     for path, sha in sorted(set(known_map) - used):
         lines.append(f"known entry not seen sha256 {sha} at {path}")
     if not errors:
@@ -900,9 +939,10 @@ def scan(
         summary.update(
             {
                 "schema": SCAN_SUMMARY_SCHEMA,
-                "records_validated": len(findings) + len(checks),
+                "records_validated": len(findings) + len(checks) + len(decided),
                 "findings_records": len(findings),
                 "checks_records": len(checks),
+                "decisions_records": len(decided),
                 "paired_triages": paired,
                 "escalated_items": escalated,
                 "known_invalid_matches": len(used),
@@ -1053,22 +1093,25 @@ def checks_json_schema(*, legacy: bool = False) -> dict[str, Any]:
 
 
 def export_schemas(which: str = "all", *, legacy: bool = False) -> dict[str, Any]:
-    """Return exported Draft 2020-12 JSON Schema definitions for findings and/or checks."""
+    """Return exported Draft 2020-12 JSON Schema definitions, one record type or all of them."""
     if which in ("findings", FINDINGS_SCHEMA):
         return findings_json_schema()
     if which in ("checks", CHECKS_SCHEMA):
         return checks_json_schema(legacy=legacy)
+    if which in ("decisions", decisions.DECISIONS_SCHEMA):
+        return decisions.json_schema()
     if which == "all":
         return {
             FINDINGS_SCHEMA: findings_json_schema(),
             CHECKS_SCHEMA: checks_json_schema(legacy=legacy),
+            decisions.DECISIONS_SCHEMA: decisions.json_schema(),
         }
     raise FormatError(f"unknown schema selection {which!r}")
 
 
 def register_subparsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    """Attach ``check``, ``extract``, ``triage``, ``scan``, ``answer``, ``schema`` and ``comment``."""
-    p_check = subparsers.add_parser("check", help="validate one or more findings/checks records")
+    """Attach the ``triage`` commands, from ``check`` to ``decide`` and ``comment``."""
+    p_check = subparsers.add_parser("check", help="validate one or more review records")
     p_check.add_argument("paths", nargs="+", type=Path)
 
     p_extract = subparsers.add_parser("extract", help="extract the validated JSON block from a record")
@@ -1126,15 +1169,29 @@ def register_subparsers(subparsers: argparse._SubParsersAction[argparse.Argument
     p_answer.add_argument("--id", required=True, help="expected review_id")
     p_answer.add_argument("--commit", help="expected subject commit prefix (>= 7 hex chars)")
     p_schema = subparsers.add_parser(
-        "schema", help="print JSON Schema Draft 2020-12 definitions for findings and checks",
+        "schema", help="print JSON Schema Draft 2020-12 definitions of the review records",
     )
     p_schema.add_argument(
         "--schema",
-        choices=("all", "findings", "checks"),
+        choices=("all", "findings", "checks", "decisions"),
         default="all",
         help="which schema definition to export (default: all)",
     )
     p_scan.add_argument("--generated", action="store_true", help="strictly validate records by filename ID")
+    p_decide = subparsers.add_parser(
+        "decide", help="add what a person decided about one finding to the decision record",
+    )
+    p_decide.add_argument("findings", type=Path, help="the findings record that holds the finding")
+    p_decide.add_argument("finding_id")
+    p_decide.add_argument("decision", choices=decisions.DECISIONS)
+    p_decide.add_argument("--by", required=True, help="name of the person who decided")
+    p_decide.add_argument("--reason", help="one sentence; needed for rejected and wont_fix")
+    p_decide.add_argument("--duplicate-of", help="the finding that is kept; needed for duplicate")
+    p_decide.add_argument("--evidence", help="commit hash or https:// link of the fix")
+    p_decide.add_argument(
+        "-o", "--out", type=Path,
+        help="decision record to add to (default: <review_id>.decisions.json beside the findings)",
+    )
     pr_comment.register_subparser(subparsers)
     for command in (p_check, p_extract, p_triage, p_scan, p_answer, p_schema):
         command.add_argument("--legacy", action="store_true", help="allow unbound historical checks records")
@@ -1239,7 +1296,7 @@ def dispatch(args: argparse.Namespace) -> int:
             for path in args.paths:
                 try:
                     doc, sha = load(path, legacy=args.legacy)
-                    n = len(doc.get("findings") or doc.get("checks") or [])
+                    n = len(doc.get("findings") or doc.get("checks") or doc.get("decisions") or [])
                     ok = f"ok {path} {doc['schema']} {doc['review_id']} {n} items sha256 {sha}"
                     print(terminal_text(ok))
                 except (FormatError, ValueError, OSError, BriefError) as exc:
@@ -1250,6 +1307,25 @@ def dispatch(args: argparse.Namespace) -> int:
             doc, sha = expect_answer(args.path, args.id, args.commit, legacy=args.legacy)
             n = len(doc.get("findings") or doc.get("checks") or [])
             print(terminal_text(f"ok {args.path} {doc['schema']} {doc['review_id']} {n} items sha256 {sha}"))
+            return 0
+        if cmd == "decide":
+            fdoc, fsha = load(args.findings)
+            if fdoc["schema"] != FINDINGS_SCHEMA:
+                raise FormatError(f"{args.findings}: decisions are about a {FINDINGS_SCHEMA} record")
+            target = args.out or args.findings.with_name(f"{fdoc['review_id']}.decisions.json")
+            _check_distinct_outputs([("-o", target)], [args.findings])
+            given = {
+                "finding_id": args.finding_id,
+                "decision": args.decision,
+                "reason": args.reason,
+                "duplicate_of": args.duplicate_of,
+                "decided_by": args.by,
+                "evidence": args.evidence,
+            }
+            entry = {key: value for key, value in given.items() if value is not None}
+            newest = decisions.add(target, fdoc, fsha, entry)
+            print(terminal_text(f"added to {target}: {args.finding_id} {args.decision}"))
+            print(f"{fdoc['review_id']}: {decisions.summary(newest, fdoc)}")
             return 0
         if cmd == "extract":
             _check_distinct_outputs([("-o", args.out)], [args.path])
