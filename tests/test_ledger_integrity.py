@@ -217,6 +217,59 @@ def test_noncomplete_text_does_not_satisfy_queue(tmp_path: Path, monkeypatch: py
     assert len(sent) == 2
 
 
+def crlf_clone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replies: list[dict],
+) -> tuple[Path, list[str]]:
+    """Commit the offline queue with LF endings and clone it with ``core.autocrlf=true``."""
+    source = tmp_path / "source"
+    _, sent = offline_queue(source, monkeypatch, replies)
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], check=True, capture_output=True)
+
+    git("-C", str(source), "init", "-q", "-b", "main")
+    git("-C", str(source), "add", "-A")
+    identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+    git("-C", str(source), *identity, "commit", "-qm", "one")
+    clone = tmp_path / "clone"
+    git("clone", "-q", "-c", "core.autocrlf=true", str(source), str(clone))
+    # The checkout has CRLF endings while Git stores LF, as on Windows by default.
+    assert b"\r\n" in (clone / "data/a.txt").read_bytes()
+    assert b"\r\n" in (clone / "reviews/queue/briefs/T1.md").read_bytes()
+    return clone, sent
+
+
+def test_git_dedup_skips_unchanged_crlf_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clone, sent = crlf_clone(tmp_path, monkeypatch, [RESPONSE])
+    assert run(clone, skip_same_as="HEAD") == 0
+    assert not sent
+    assert brief.same_as(clone, clone / "data/a.txt", "HEAD")
+
+
+def test_git_dedup_sends_changed_crlf_checkout_with_sent_bytes_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clone, sent = crlf_clone(tmp_path, monkeypatch, [RESPONSE])
+    attachment = clone / "data/a.txt"
+    attachment.write_bytes(b"second version\r\n")
+    assert not brief.same_as(clone, attachment, "HEAD")
+    assert run(clone, skip_same_as="HEAD") == 0
+    assert len(sent) == 1
+    answer = (clone / "reviews/queue/answers/T1.md").read_text()
+    assert "workspace_dirty: true" in answer
+    # The record keeps describing the CRLF bytes that were sent, not Git's LF blob.
+    assert digest(attachment) in answer
+
+
+def test_unchanged_crlf_checkout_is_not_reported_dirty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clone, sent = crlf_clone(tmp_path, monkeypatch, [RESPONSE])
+    assert run(clone) == 0
+    assert len(sent) == 1
+    assert "workspace_dirty: false" in (clone / "reviews/queue/answers/T1.md").read_text()
+
+
 def test_git_dedup_uses_attachments_and_effective_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

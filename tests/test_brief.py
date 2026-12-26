@@ -1345,7 +1345,8 @@ class AgRlBriefRegressionTests(unittest.TestCase):
             with mock.patch.object(subprocess, "run") as run:
                 run.return_value = subprocess.CompletedProcess([], 1)
                 self.assertFalse(brief.same_as(root, path, "-draft"))
-            self.assertEqual(run.call_args.args[0][-3:], ["show", "--end-of-options", "-draft:example.md"])
+            command = run.call_args.args[0]
+            self.assertEqual(command[-4:], ["cat-file", "--filters", "--end-of-options", "-draft:example.md"])
 
     def test_ag_rl_13_zero_byte_answer_precall_sha_and_concurrent_lock(self) -> None:
         ok_chunks = [{"candidates": [{"content": {"parts": [{"text": "OK"}]}, "finishReason": "STOP"}]}]
