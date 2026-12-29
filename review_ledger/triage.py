@@ -1194,7 +1194,13 @@ def register_subparsers(subparsers: argparse._SubParsersAction[argparse.Argument
         help="decision record to add to (default: <review_id>.decisions.json beside the findings)",
     )
     p_accuracy = subparsers.add_parser(
-        "accuracy", help="show how often each reviewer was right, from the recorded decisions",
+        "accuracy",
+        help="show how often each reviewer was right, from the recorded decisions",
+        description=(
+            "Show how often each reviewer was right, from the recorded decisions. "
+            "Divergent decision records for one findings file are left out of the "
+            "counts; the findings they decide count as undecided."
+        ),
     )
     p_accuracy.add_argument("dir", type=Path, help="folder holding findings and decision records")
     p_accuracy.add_argument("--md", type=Path, help="write the Markdown table to this path")
