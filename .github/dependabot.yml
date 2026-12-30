@@ -17,7 +17,7 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
-  # The tools of the release workflow (.github/requirements-*.txt).
+  # The tools of the release and docs workflows (.github/requirements-*.txt).
   - package-ecosystem: "pip"
     directory: "/.github"
     schedule:
