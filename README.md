@@ -5,7 +5,7 @@
 [![CI](https://github.com/javadzareei/review-ledger/actions/workflows/ci.yml/badge.svg)](https://github.com/javadzareei/review-ledger/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/javadzareei/review-ledger/blob/main/LICENSE)
 
-**Two LLMs review your code and check each other. You only read where they disagree.**
+**Two LLMs review your code and check each other. You read only what still needs a person.**
 
 ![Terminal recording: review-ledger triages the example review offline and lists the four findings a person must read](https://raw.githubusercontent.com/javadzareei/review-ledger/main/docs/demo/quickstart.gif)
 
@@ -27,7 +27,7 @@ Here is the triage for a sample review (4 findings, 1 new finding from the check
 
 The accepted and unverifiable findings are listed separately below the escalated ones. The triage part
 runs offline; sending briefs needs a Gemini or xAI (Grok) API key today. More providers are open as
-[good first issues](https://github.com/javadzareei/review-ledger/labels/good%20first%20issue).
+[help wanted](https://github.com/javadzareei/review-ledger/labels/help%20wanted) issues.
 
 Python 3.11+, standard library only at runtime: `pip install review-ledger`.
 
@@ -54,7 +54,7 @@ Instead of trusting one AI review or reading every line of every model response,
    - Separates **Escalated** items, **Accepted** items (agreed by both reviewers and not escalated), and **Unverified (not escalated)** items (so low-severity `cannot_verify` claims are never mislabelled as accepted).
    - Binds checker verdicts to the exact findings file SHA-256 and its subject revision. Use `--legacy` to read historical unbound checks explicitly.
    - Keeps what a person decided about each finding (`review-decisions/1`), so that you can look up later which finding was right.
-   - Tolerates immutable malformed historical records via an allowlist keyed by normalized path and exact SHA-256 (`reviews/known-invalid.json`).
+   - Tolerates immutable malformed historical records via an allowlist keyed by normalized path and exact SHA-256, kept outside the reviewed repository and passed with `--known PATH`.
 
 ## Requirements
 
@@ -159,7 +159,7 @@ to `Accepted`, and that is the reading you save.
 
 You need a Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey), or an xAI key (see [Providers](#providers)).
 Read [Cost, provider terms, and security](#cost-provider-terms-and-security) before you send your own code. This example
-sends one public file, `review_ledger/triage.py` from this repository (about 57 kB).
+sends one public file, `review_ledger/triage.py` from this repository (about 63 kB).
 
 Copy the example brief into the queue and fill in the commit under review:
 
@@ -557,9 +557,9 @@ Briefs live at `<queue>/briefs/<ID>.md` (filenames must match `^[A-Za-z0-9][A-Za
   material. A triage classification, including reviewer agreement, is a signal for a human reviewer.
   Apply a suggested patch only after a human authorizes it.
 - **GitHub Actions.** The templates use immutable checkouts, full action SHAs and read-only
-  repository tokens. Configure the `review-provider` environment with required reviewers and
-  deployment rules limited to the protected default branch before adding its provider secret or
-  enabling the brief workflow. Use this workflow only if your repository plan supports those controls.
+  repository tokens. One job is the exception: `comment` in `review-comment.yml` may write to pull requests.
+  Configure the `review-provider` environment with required reviewers and deployment rules limited to the
+  protected default branch before adding its provider secret or enabling the brief workflow. Use this workflow only if your repository plan supports those controls.
   The workflow reads its attachment policy from the approved environment and disables provider-side
   tools. Unattended triggers ship disabled. Triage without publishing uses read-only validation.
   The protected default branch can generate artifacts containing only the validated output files.
