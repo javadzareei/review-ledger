@@ -9,7 +9,7 @@
 
 ![Terminal recording: review-ledger triages the example review offline and lists the four findings a person must read](https://raw.githubusercontent.com/javadzareei/review-ledger/main/docs/demo/quickstart.gif)
 
-<sub>A real run of the offline quick start on the repository's synthetic example data. To redraw it after a change, run `vhs docs/demo/quickstart.tape` from the repository root ([VHS](https://github.com/charmbracelet/vhs)).</sub>
+<sub>A real run of the offline quick start, on made-up data.</sub>
 
 One AI review is cheap but often wrong, and reading every line of every answer defeats the point.
 `review-ledger` sends a review brief to one model, has a second model check each finding against the
@@ -318,7 +318,7 @@ On success, `--json` replaces the table on stdout with one JSON object. It conta
 
 - **Shared model env var:** `REVIEW_LEDGER_MODEL` applies to whichever provider is active (and takes precedence over `GEMINI_MODEL` and `XAI_MODEL`).
 - **Grok (`grok`) notes:** Uses the xAI Responses API (`POST /v1/responses`) with `Authorization: Bearer <XAI_API_KEY>` and `"store": false` (stateless single-turn briefs). Renders any returned reasoning summary under `## Reasoning summary` before the answer body (omitting `encrypted_content`, which stays in `<ID>.response.json`), and maps `usage` tokens plus `cost_in_usd_ticks` (`cost_usd`) into the answer metadata.
-- **Verification scope:** The `grok` provider (like `gemini`) is verified offline with synthetic fixtures in automated tests and has not been tested against the live xAI API in this repository.
+- **Verification scope:** A weekly [workflow](https://github.com/javadzareei/review-ledger/actions/workflows/live-provider.yml) runs the quickstart against the live Gemini API. The `grok` provider is tested offline with synthetic fixtures only, and has not been tested against the live xAI API in this repository.
 
 ## Sample rendered answer
 
