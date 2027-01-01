@@ -13,11 +13,13 @@ import json
 import os
 import re
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from review_ledger._security import SecretFilter, checked_path, terminal_text
 from review_ledger.brief import _atomic_write_text
+from review_ledger.providers import BriefError
 
 _MAX_CLAIM_CHARS = 1000
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->|<!--", re.DOTALL | re.IGNORECASE)
@@ -291,4 +293,275 @@ def dispatch(args: argparse.Namespace) -> int:
         return 0
     except (triage.FormatError, ValueError, OSError) as exc:
         print(terminal_text(f"error: {exc}"), file=sys.stderr)
+        return 1
+
+
+def _sarif_path(uri: Any) -> str | None:
+    """Decode a repository-relative artifact URI without touching the filesystem."""
+    from review_ledger import triage
+
+    if not isinstance(uri, str) or not uri:
+        return None
+    try:
+        parts = urlsplit(uri)
+        path = unquote(parts.path, errors="strict").replace("\\", "/")
+    except (ValueError, UnicodeError):
+        return None
+    if parts.scheme or parts.netloc or parts.query or parts.fragment or ":" in path:
+        return None
+    candidate = PurePosixPath(path)
+    if not candidate.parts or candidate.is_absolute() or ".." in candidate.parts:
+        return None
+    name = str(candidate)
+    return name if name != "none" and triage._valid_file_line(name) else None
+
+
+def _object(value: Any, where: str) -> dict[str, Any]:
+    from review_ledger import triage
+
+    if not isinstance(value, dict):
+        raise triage.FormatError(f"{where}: expected an object")
+    return value
+
+
+def _array(value: Any, where: str) -> list[Any]:
+    from review_ledger import triage
+
+    if not isinstance(value, list):
+        raise triage.FormatError(f"{where}: expected an array")
+    return value
+
+
+def _nonempty(value: Any, where: str) -> str:
+    from review_ledger import triage
+
+    if not isinstance(value, str) or not value.strip():
+        raise triage.FormatError(f"{where}: expected non-empty text")
+    return value
+
+
+def _sarif_location(result: dict[str, Any], run: dict[str, Any]) -> tuple[str | None, str]:
+    from review_ledger import triage
+
+    locations = result.get("locations")
+    if not isinstance(locations, list) or not locations or not isinstance(locations[0], dict):
+        return None, "none"
+    physical = locations[0].get("physicalLocation")
+    if not isinstance(physical, dict):
+        return None, "none"
+    artifact = physical.get("artifactLocation")
+    if not isinstance(artifact, dict):
+        return None, "none"
+    uri = artifact.get("uri")
+    index = artifact.get("index")
+    artifacts = run.get("artifacts", [])
+    if uri is None and type(index) is int and isinstance(artifacts, list) and 0 <= index < len(artifacts):
+        entry = artifacts[index]
+        if isinstance(entry, dict) and isinstance(entry.get("location"), dict):
+            uri = entry["location"].get("uri")
+    path = _sarif_path(uri)
+    if path is None:
+        return None, "none"
+    region = physical.get("region", {})
+    if not isinstance(region, dict):
+        return path, "none"
+    start, end = region.get("startLine"), region.get("endLine")
+    if start is None and end is None:
+        return path, path
+    if type(start) is not int or start < 1:
+        return path, "none"
+    line = f"{path}:{start}"
+    if end is not None and end != start:
+        if type(end) is not int or end < start:
+            return path, "none"
+        line += f"-{end}"
+    return path, line if triage._valid_file_line(line) else "none"
+
+
+_LEVELS = {"error": "high", "warning": "medium", "note": "low", "none": "info"}
+
+
+def build_sarif_document(
+    sarif: Any, *, review_id: str, commit: str | None = None,
+    reader: str | None = None, files: list[str] | None = None, run_number: int | None = None,
+) -> tuple[dict[str, Any], int, int]:
+    """Map a selected SARIF run to a validated findings record and skip counts."""
+    from review_ledger import triage
+
+    top = _object(sarif, "SARIF")
+    if top.get("version") != "2.1.0":
+        raise triage.FormatError("SARIF.version: expected 2.1.0")
+    runs = _array(top.get("runs"), "SARIF.runs")
+    if not runs:
+        raise triage.FormatError("SARIF.runs: no runs")
+    if run_number is None and len(runs) > 1:
+        names = []
+        for i, candidate in enumerate(runs, start=1):
+            tool = candidate.get("tool") if isinstance(candidate, dict) else None
+            driver = tool.get("driver") if isinstance(tool, dict) else None
+            name = driver.get("name") if isinstance(driver, dict) else None
+            names.append(f"{i}: {name if isinstance(name, str) and name.strip() else '?'}")
+        raise triage.FormatError(f"several SARIF runs, choose --run N ({', '.join(names)})")
+    selected = 1 if run_number is None else run_number
+    if not 1 <= selected <= len(runs):
+        raise triage.FormatError(f"--run must be between 1 and {len(runs)}")
+    where = f"runs[{selected - 1}]"
+    run = _object(runs[selected - 1], where)
+    tool = _object(run.get("tool"), where + ".tool")
+    driver = _object(tool.get("driver"), where + ".tool.driver")
+    if reader is None:
+        reader = _nonempty(driver.get("name"), "tool.driver.name")
+        version = driver.get("semanticVersion") or driver.get("version")
+        if version is not None:
+            reader += " " + _nonempty(version, "tool.driver.version")
+    if commit is None:
+        provenance = _array(run.get("versionControlProvenance", []), "versionControlProvenance")
+        if provenance:
+            commit = _object(provenance[0], "versionControlProvenance[0]").get("revisionId")
+    if not isinstance(commit, str) or not commit.strip():
+        raise triage.FormatError("missing subject commit; pass --commit")
+    paths: list[str] = []
+    for raw in files or []:
+        path = _sarif_path(raw)
+        if path is None:
+            raise triage.FormatError("--file must be a safe repository-relative path")
+        if path not in paths:
+            paths.append(path)
+    rules = _array(driver.get("rules", []), "tool.driver.rules")
+    rules = [_object(rule, f"tool.driver.rules[{i}]") for i, rule in enumerate(rules)]
+    extensions = _array(tool.get("extensions", []), "tool.extensions")
+    findings: list[dict[str, Any]] = []
+    suppressed = skipped = 0
+    for i, raw in enumerate(_array(run.get("results", []), "results")):
+        where = f"results[{i}]"
+        result = _object(raw, where)
+        suppressions = _array(result.get("suppressions", []), where + ".suppressions")
+        if any(
+            _object(suppression, where + ".suppressions entry").get("status", "accepted")
+            == "accepted"
+            for suppression in suppressions
+        ):
+            suppressed += 1
+            continue
+        kind = result.get("kind", "fail")
+        if kind in ("pass", "notApplicable", "informational"):
+            skipped += 1
+            continue
+        descriptor = _object(result.get("rule", {}), where + ".rule")
+        component = _object(descriptor.get("toolComponent", {}), where + ".rule.toolComponent")
+        component_index = component.get("index", -1)
+        component_rules = rules
+        if component_index != -1:
+            component_rules = []
+            if type(component_index) is int and 0 <= component_index < len(extensions):
+                extension = _object(extensions[component_index], f"tool.extensions[{component_index}]")
+                component_rules = [
+                    _object(entry, f"tool.extensions[{component_index}].rules[{j}]")
+                    for j, entry in enumerate(_array(extension.get("rules", []), "extension.rules"))
+                ]
+        rule_id = result.get("ruleId")
+        if rule_id is None:
+            rule_id = descriptor.get("id")
+        index = descriptor.get("index")
+        if index is None or index == -1:
+            index = result.get("ruleIndex")
+        rule = {}
+        if type(index) is int and 0 <= index < len(component_rules):
+            rule = component_rules[index]
+        elif isinstance(rule_id, str):
+            rule = next((entry for entry in component_rules if entry.get("id") == rule_id), {})
+        if rule_id is None:
+            rule_id = rule.get("id")
+        rule_id = _nonempty(rule_id, where + ".ruleId")
+        config = _object(rule.get("defaultConfiguration", {}), where + ".defaultConfiguration")
+        level = result.get("level", config.get("level", "warning"))
+        if not isinstance(level, str) or level not in _LEVELS:
+            raise triage.FormatError(f"{where}.level: invalid level")
+        message = _object(result.get("message"), where + ".message")
+        claim = message.get("text")
+        if claim is None:
+            message_id = _nonempty(message.get("id"), where + ".message.id")
+            strings = _object(rule.get("messageStrings", {}), where + ".messageStrings")
+            template = _object(strings.get(message_id), where + ".messageStrings entry").get("text")
+            template = _nonempty(template, where + ".messageStrings.text")
+            args = _array(message.get("arguments", []), where + ".message.arguments")
+            if not all(isinstance(arg, str) for arg in args):
+                raise triage.FormatError(f"{where}.message.arguments: expected strings")
+
+            def substitute(match: re.Match[str], args=args, where=where) -> str:
+                if match.group(0) in ("{{", "}}"):
+                    return match.group(0)[0]
+                index = int(match.group(1))
+                if index >= len(args):
+                    raise triage.FormatError(f"{where}.message: missing argument {index}")
+                return args[index]
+
+            claim = re.sub(r"\{\{|\}\}|\{(\d+)\}", substitute, template)
+        claim = _nonempty(claim, where + ".message.text")
+        claim = f"[{rule_id}] {claim}"
+        # Check before truncation so a secret cannot be hidden by the length limit.
+        SecretFilter().check(claim)
+        if len(claim) > _MAX_CLAIM_CHARS:
+            claim = claim[:_MAX_CLAIM_CHARS].rstrip() + "..."
+        path, line = _sarif_location(result, run)
+        if path is not None and line != "none" and path not in paths:
+            paths.append(path)
+        findings.append({
+            "finding_id": f"F{len(findings) + 1:03d}", "file_line": line,
+            "severity": _LEVELS[level], "claim": claim,
+            "verdict": "question" if kind in ("open", "review") else "defect", "patch": None,
+        })
+    if not paths:
+        raise triage.FormatError("no valid subject files; pass --file PATH")
+    doc = {
+        "schema": triage.FINDINGS_SCHEMA, "review_id": review_id, "reader": reader,
+        "subject": {"commit": commit, "files": paths}, "findings": findings,
+    }
+    triage.validate(doc)
+    SecretFilter().check(json.dumps(doc, ensure_ascii=False))
+    return doc, suppressed, skipped
+
+
+def register_sarif_subparser(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    """Attach the SARIF importer to the triage group."""
+    parser = subparsers.add_parser("import", help="import a SARIF 2.1.0 file into a findings record")
+    parser.add_argument("sarif", type=Path)
+    parser.add_argument("--id", required=True, help="review_id of the findings record")
+    parser.add_argument("--reader", help="override the reader name")
+    parser.add_argument("--commit", help="subject commit override")
+    parser.add_argument("--file", action="append", default=[], help="additional repository-relative path")
+    parser.add_argument("--run", type=int, help="select a run by its 1-based index")
+    parser.add_argument("-o", "--out", type=Path, required=True)
+
+
+def dispatch_sarif(args: argparse.Namespace) -> int:
+    """Read local SARIF, validate it, and write a new findings file; never overwrite."""
+    from review_ledger import triage
+
+    try:
+        raw = checked_path(args.sarif).read_text(encoding="utf-8")
+        doc, suppressed, skipped = build_sarif_document(
+            json.loads(raw), review_id=args.id, commit=args.commit, reader=args.reader,
+            files=args.file, run_number=args.run,
+        )
+        out = checked_path(args.out, output=True)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        text = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
+        # Exclusive creation also prevents an accidental concurrent overwrite.
+        handle = out.open("x", encoding="utf-8")
+        try:
+            with handle:
+                handle.write(text)
+        except BaseException:
+            # Only remove a file we successfully created, including on flush or close failure.
+            out.unlink(missing_ok=True)
+            raise
+        print(terminal_text(
+            f"imported {len(doc['findings'])} findings from {doc['reader']} "
+            f"({suppressed + skipped} results skipped: {suppressed} suppressed, {skipped} pass/non-finding)"
+        ))
+        return 0
+    except (triage.FormatError, BriefError, ValueError, OSError) as exc:
+        # The filter also protects error messages containing untrusted tool names.
+        print(terminal_text(SecretFilter().text(f"error: {args.sarif}: {exc}")), file=sys.stderr)
         return 1

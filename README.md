@@ -358,6 +358,20 @@ and escalation reasons. Repository-relative paths preserve line numbers and incl
 `none`, absolute paths and parent traversal produce results without a source location, so they
 cannot be annotated inline. The example records refer to fictional source files.
 
+## Import findings from SARIF
+
+Import a local SARIF 2.1.0 report without calling a provider:
+
+```bash
+review-ledger triage import codeql.sarif --id REV-012 --commit 4f2c1ab -o REV-012.findings.json
+review-ledger triage check REV-012.findings.json
+```
+
+Use `--run 1` (or another 1-based index) when the report has multiple runs,
+`--file PATH` to add subject files and `--reader NAME` to override the tool name.
+When available, version-control provenance supplies the commit. Suppressed and
+non-finding results are skipped; absolute or unsafe paths are not imported.
+
 ## Import review comments of a pull request
 
 New in 0.6.0: the comments that another reviewer left on a pull request become a findings record.
@@ -418,6 +432,7 @@ Run `review-ledger --version` to print the installed version, or pass `-h` to an
 | `review-ledger triage scan DIR...` | Scan directories, validate records, and pair checks and decisions with findings (pass answer/record dirs such as `reviews/queue/answers` or `examples/records`, not a parent dir mixing briefs or duplicate copies) | `--write` (writes `<checks-stem>.triage.md` beside checks; errors on filename collisions), `--known PATH` (allowlist kept outside the reviewed repository; none by default), `--summary-json PATH` (writes counts of validated records, paired triages, escalated items, known-invalid matches and errors as JSON; same containment and no-link checks as the Markdown reports; written even when records are invalid, not when the scan itself fails), `--escalate-severities critical,high,medium`, `--sample-size 1`; exits `1` on nonexistent/non-directory paths or invalid records |
 | `review-ledger triage answer PATH --id ID` | Strictly validate one expected answer (single last-in-file block for Markdown) | `--id ID` (required), `--commit SHA` (optional >= 7-char hex prefix for findings) |
 | `review-ledger triage comment REPORT...` | Post one summary comment of triage JSON reports on a pull request, and edit it on later runs | `--pr N` (required to post), `--ledger-url URL`, `--key default`, `--comment-author github-actions[bot]`, `--repo OWNER/NAME`, `--api-url URL`, `--dry-run` (prints, sends nothing); needs `GITHUB_TOKEN`; exits `3` when the token may not comment |
+| `review-ledger triage import REPORT.SARIF --id ID -o FILE` | Import SARIF 2.1.0 into a findings record | `--reader NAME`, `--commit SHA`, `--file PATH`, `--run N` (1-based) |
 | `review-ledger triage accuracy DIR` | Show how often each reviewer was right, from the decisions recorded below a folder | `--md PATH`, `--json PATH` (write the result there instead of printing it) |
 | `review-ledger triage import-comments COMMENTS.JSON --id ID -o FILE` | Import the review comments of a pull request into a `review-findings/1` record | `--author NAME`, `--commit SHA`, `--severity critical\|high\|medium\|low\|info` (default `medium`) |
 | `review-ledger triage schema` | Print JSON Schema Draft 2020-12 definitions for `review-findings/1`, `review-checks/1` and `review-decisions/1` | `--schema all\|findings\|checks\|decisions` (default `all`), `--legacy` (optional unbound checks schema) |

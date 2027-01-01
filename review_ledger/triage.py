@@ -1203,6 +1203,7 @@ def register_subparsers(subparsers: argparse._SubParsersAction[argparse.Argument
     p_accuracy.add_argument("--json", type=Path, help="write the counts as JSON to this path")
     pr_comment.register_subparser(subparsers)
     importers.register_subparser(subparsers)
+    importers.register_sarif_subparser(subparsers)
     for command in (p_check, p_extract, p_triage, p_scan, p_answer, p_schema):
         command.add_argument("--legacy", action="store_true", help="allow unbound historical checks records")
 
@@ -1251,6 +1252,8 @@ def dispatch(args: argparse.Namespace) -> int:
     cmd = args.triage_cmd
     if cmd == "comment":
         return pr_comment.dispatch(args)
+    if cmd == "import":
+        return importers.dispatch_sarif(args)
     if cmd == "import-comments":
         return importers.dispatch(args)
     if cmd == "scan":
