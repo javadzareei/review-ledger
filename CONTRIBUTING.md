@@ -19,6 +19,21 @@ ruff check .
 python -m pytest -q
 ```
 
+The pages in `docs/` also build into a documentation site. To see a change to
+them the way the site shows it (the site tools need Python 3.11 or newer; the
+Docs workflow uses 3.13):
+
+```bash
+pip install -r .github/requirements-docs.txt
+PYTHONPATH=tools zensical build --clean --strict
+python tools/check_docs_site.py
+```
+
+The site is written to `site/` (not committed); open `site/index.html`, or run
+`PYTHONPATH=tools zensical serve` for a preview that reloads. Write the pages
+for GitHub as before. A new page also needs a line under `nav` in
+`mkdocs.yml`.
+
 ## Guidelines
 
 1. **Standard library only at runtime.** Do not add third-party runtime dependencies to `pyproject.toml`. Dev-only tooling belongs under `[project.optional-dependencies].dev`.
