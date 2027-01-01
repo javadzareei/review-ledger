@@ -426,9 +426,11 @@ def test_unmatched_opener_is_removed_and_the_text_after_it_kept(
     assert read_doc(out)["findings"][0]["claim"] == "The index is wrong."
 
 
-def test_readme_example_exists() -> None:
-    readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
-    assert "triage import-comments" in readme
+def test_github_docs_example_exists() -> None:
+    page = (Path(__file__).resolve().parent.parent / "docs" / "github.md").read_text(
+        encoding="utf-8"
+    )
+    assert "triage import-comments" in page
 
 
 def test_filters_skip_malformed_unselected_comments(
