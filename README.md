@@ -157,8 +157,8 @@ to `Accepted`, and that is the reading you save.
 
 ### 2. Let a first model review a file (requires an API key)
 
-You need a Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey), or an xAI key (see [Providers](#providers)).
-Read [Cost, provider terms, and security](#cost-provider-terms-and-security) before you send your own code. This example
+You need a Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey), or an xAI key (see [Providers](https://github.com/javadzareei/review-ledger/blob/main/docs/providers.md#providers)).
+Read [Cost, provider terms, and security](https://github.com/javadzareei/review-ledger/blob/main/docs/cost-and-security.md#cost-provider-terms-and-security) before you send your own code. This example
 sends one public file, `review_ledger/triage.py` from this repository (about 63 kB).
 
 Copy the example brief into the queue and fill in the commit under review:
@@ -309,17 +309,6 @@ review-ledger brief probe --json | jq .probes
 
 On success, `--json` replaces the table on stdout with one JSON object. It contains the provider name (`provider`), timestamp (`probed_at`), the models returned by the provider (`models_listed`) and the per-model results (`probes`). No files are written unless you also specify `--out-dir`. In that case stdout matches the redacted `<id>.response.json` file.
 
-## Providers
-
-| Provider | Endpoint | API key env var | Default model env var | Terms |
-|---|---|---|---|---|
-| `gemini` | `https://generativelanguage.googleapis.com/v1beta` (`generateContent` / `streamGenerateContent`) | `GEMINI_API_KEY` | `GEMINI_MODEL` | [Gemini API Terms](https://ai.google.dev/gemini-api/terms) |
-| `grok` | `https://api.x.ai/v1/responses` (`GET /v1/models` for `probe`) | `XAI_API_KEY` | `XAI_MODEL` | [xAI Enterprise Terms](https://x.ai/legal/terms-of-service-enterprise) |
-
-- **Shared model env var:** `REVIEW_LEDGER_MODEL` applies to whichever provider is active (and takes precedence over `GEMINI_MODEL` and `XAI_MODEL`).
-- **Grok (`grok`) notes:** Uses the xAI Responses API (`POST /v1/responses`) with `Authorization: Bearer <XAI_API_KEY>` and `"store": false` (stateless single-turn briefs). Renders any returned reasoning summary under `## Reasoning summary` before the answer body (omitting `encrypted_content`, which stays in `<ID>.response.json`), and maps `usage` tokens plus `cost_in_usd_ticks` (`cost_usd`) into the answer metadata.
-- **Verification scope:** A weekly [workflow](https://github.com/javadzareei/review-ledger/actions/workflows/live-provider.yml) runs the quickstart against the live Gemini API. The `grok` provider is tested offline with synthetic fixtures only, and has not been tested against the live xAI API in this repository.
-
 ## Sample rendered answer
 
 When `brief run` succeeds, `<queue>/answers/<ID>.md` starts with a provenance header followed by the rendered response body (full example in [`examples/answers/REV-001.md`](https://github.com/javadzareei/review-ledger/blob/main/examples/answers/REV-001.md)):
@@ -342,260 +331,22 @@ chunks: 1
 Rendered from the JSON file next to this one, which is the record: ...
 ```
 
-## Export to GitHub Code Scanning
+## Reference
 
-```bash
-review-ledger triage triage examples/records/REV-001.findings.md examples/records/CHK-001.checks.md --sarif review.sarif
-```
+The reference sections live in `docs/`, one page each:
 
-`--sarif FILE` writes a SARIF 2.1.0 file alongside any `--json` or `--md` output. Markdown still
-prints unless you use `--md`. Nothing is uploaded. Review the claims before sharing the file.
-
-Each original and checker-added finding appears once, including disagreements. The rule ID is
-`review-ledger/<finding verdict>`; critical/high map to `error`, medium to `warning`, and low/info
-to `note`. The message includes the check status; result properties retain the finding ID, severity
-and escalation reasons. Repository-relative paths preserve line numbers and inclusive ranges.
-`none`, absolute paths and parent traversal produce results without a source location, so they
-cannot be annotated inline. The example records refer to fictional source files.
-
-## Import findings from SARIF
-
-Import a local SARIF 2.1.0 report without calling a provider:
-
-```bash
-review-ledger triage import codeql.sarif --id REV-012 --commit 4f2c1ab -o REV-012.findings.json
-review-ledger triage check REV-012.findings.json
-```
-
-Use `--run 1` (or another 1-based index) when the report has multiple runs,
-`--file PATH` to add subject files and `--reader NAME` to override the tool name.
-When available, version-control provenance supplies the commit. Suppressed and
-non-finding results are skipped; absolute or unsafe paths are not imported.
-
-## Import review comments of a pull request
-
-New in 0.6.0: the comments that another reviewer left on a pull request become a findings record.
-
-```bash
-gh api repos/OWNER/REPO/pulls/42/comments --paginate > comments.json
-review-ledger triage import-comments comments.json --id REV-042 --author "coderabbitai[bot]" -o REV-042.findings.json
-review-ledger triage check REV-042.findings.json
-```
-
-`triage import-comments` reads the saved paged output of `gh api .../pulls/N/comments --paginate` —
-either a single JSON list or several concatenated lists, one per page — and writes one
-`review-findings/1` record. Each finding is one comment classified by the rules on the issue:
-`finding_id` is `C` plus the comment's `id`, `file_line` is the path with `original_start_line` and
-`original_line` (the path alone for a whole-file comment), `claim` is the comment text with
-HTML comments and `<details>` blocks removed and whitespace shortened, and `patch` is the first
-`suggestion` block (else `null`). Replies are not findings; they are counted in the summary line.
-Without `--author` the comments must come from one author; without `--commit` they must come from
-one commit. `--severity` sets every finding's severity (default `medium`), and `--commit` picks one
-commit when the file spans more than one. An existing output file is never overwritten.
-
-## Summary comment on a pull request
-
-```bash
-review-ledger triage triage REV.findings.md CHK.checks.md --json triage.json --md triage.md
-review-ledger triage comment triage.json --pr 42 --ledger-url https://github.com/OWNER/REPO/tree/main/reviews
-```
-
-New in 0.4.0. `triage comment` reads one or more reports written by `triage triage --json` and posts one comment on
-the pull request: counts per severity, how many findings were accepted and escalated, the escalated
-findings in a short table, and the ledger link. The comment starts with a hidden line
-`<!-- review-ledger:summary key=default -->`. The next run looks for a comment with that line written
-by `--comment-author` (default `github-actions[bot]`) and edits it, so the pull request keeps one
-summary. `--key NAME` keeps a second summary apart.
-
-It needs `GITHUB_TOKEN` with `pull-requests: write` and nothing else; `GITHUB_REPOSITORY` and
-`GITHUB_API_URL` come from Actions, or pass `--repo` and `--api-url`. Only the triage reports are read,
-never records, briefs or attached files. Model text is redacted, cut to one line, shortened and put
-in a code span, so it cannot add mentions, issue links, HTML, links, emoji or images. Long runs list the first 50 escalated findings and say how
-many more there are. `--dry-run` prints the comment and sends nothing. On a pull request from a fork
-the token is read-only: the command posts nothing and exits `3`.
-[examples/workflows/review-comment.yml](https://github.com/javadzareei/review-ledger/blob/main/examples/workflows/review-comment.yml) runs it for pull
-requests from branches of the same repository only.
-
-## CLI reference
-
-Run `review-ledger --version` to print the installed version, or pass `-h` to any subcommand.
-
-| Command | Purpose | Key flags and defaults |
-|---|---|---|
-| `review-ledger brief new FILE...` | Write both briefs and the policy for a review of these files; sends nothing | `--root .`, `--queue reviews/queue`, `--policy PATH` (a new file outside the repository; printed without it), `--focus TEXT`, `--provider gemini\|grok` (default: from `config.json`, or `gemini`), `--checker-provider gemini\|grok` (default: the same) with `--checker-policy PATH`, `--allow-dirty` |
-| `review-ledger brief run` | Send unanswered briefs in `<queue>/briefs/` | `--root .`, `--queue reviews/queue`, `--max 3`, `--only ID`, `--skip-same-as REF`, `--budget-minutes 40`, `--max-tokens-per-run N`, `--max-cost-usd USD`, `--provider gemini\|grok`, `--model ID`, `--config PATH`, `--policy PATH`, `--revision REF`, `--output-dir PATH` |
-| `review-ledger brief probe` | List accessible models and test text + code execution (needs only the provider's API key) | `--provider gemini\|grok` (default `gemini`), `--extra-model ID` (repeatable), `--budget-minutes 40`, `--out-dir DIR`, `--id ID`, `--json` |
-| `review-ledger triage check PATH...` | Validate one or more Markdown or `.json` records | Positional `paths` (`review-findings/1`, `review-checks/1` or, as `.json`, `review-decisions/1`) |
-| `review-ledger triage decide FINDINGS FINDING_ID DECISION` | Add what a person decided about one finding to the decision record; `DECISION` is `accepted`, `wont_fix`, `rejected`, `duplicate` or `undecided` | `--by NAME` (required), `--reason TEXT` (needed for `rejected` and `wont_fix`), `--duplicate-of ID` (needed for `duplicate`), `--evidence COMMIT_OR_LINK`, `-o` / `--out FILE` (default `<review_id>.decisions.json` beside the findings) |
-| `review-ledger triage extract PATH -o FILE` | Extract the validated JSON object from a record | `-o` / `--out FILE` (required) |
-| `review-ledger triage triage FINDINGS CHECKS` | Pair findings (first) with checks (second) and render triage report | `--md FILE` (suppresses stdout), `--json FILE`, `--sarif FILE`, `--escalate-severities critical,high,medium`, `--sample-size 1` |
-| `review-ledger triage scan DIR...` | Scan directories, validate records, and pair checks and decisions with findings (pass answer/record dirs such as `reviews/queue/answers` or `examples/records`, not a parent dir mixing briefs or duplicate copies) | `--write` (writes `<checks-stem>.triage.md` beside checks; errors on filename collisions), `--known PATH` (allowlist kept outside the reviewed repository; none by default), `--summary-json PATH` (writes counts of validated records, paired triages, escalated items, known-invalid matches and errors as JSON; same containment and no-link checks as the Markdown reports; written even when records are invalid, not when the scan itself fails), `--escalate-severities critical,high,medium`, `--sample-size 1`; exits `1` on nonexistent/non-directory paths or invalid records |
-| `review-ledger triage answer PATH --id ID` | Strictly validate one expected answer (single last-in-file block for Markdown) | `--id ID` (required), `--commit SHA` (optional >= 7-char hex prefix for findings) |
-| `review-ledger triage comment REPORT...` | Post one summary comment of triage JSON reports on a pull request, and edit it on later runs | `--pr N` (required to post), `--ledger-url URL`, `--key default`, `--comment-author github-actions[bot]`, `--repo OWNER/NAME`, `--api-url URL`, `--dry-run` (prints, sends nothing); needs `GITHUB_TOKEN`; exits `3` when the token may not comment |
-| `review-ledger triage import REPORT.SARIF --id ID -o FILE` | Import SARIF 2.1.0 into a findings record | `--reader NAME`, `--commit SHA`, `--file PATH`, `--run N` (1-based) |
-| `review-ledger triage accuracy DIR` | Show how often each reviewer was right, from the decisions recorded below a folder | `--md PATH`, `--json PATH` (write the result there instead of printing it) |
-| `review-ledger triage import-comments COMMENTS.JSON --id ID -o FILE` | Import the review comments of a pull request into a `review-findings/1` record | `--author NAME`, `--commit SHA`, `--severity critical\|high\|medium\|low\|info` (default `medium`) |
-| `review-ledger triage schema` | Print JSON Schema Draft 2020-12 definitions for `review-findings/1`, `review-checks/1` and `review-decisions/1` | `--schema all\|findings\|checks\|decisions` (default `all`), `--legacy` (optional unbound checks schema) |
-
-## Configuration (`<queue>/config.json`)
-
-If `<queue>/config.json` exists (or `--config PATH` is passed to `brief run`), `review-ledger brief run` loads queue-wide defaults from it.
-
-Gemini example ([`examples/config.json`](https://github.com/javadzareei/review-ledger/blob/main/examples/config.json)):
-
-```json
-{
-  "provider": "gemini",
-  "model": "gemini-3.8-flash",
-  "fallback": [
-    "gemini-3.5-flash-lite"
-  ],
-  "attach_max_chars": 400000,
-  "system": "You are an independent technical reviewer. Answer only the task in the prompt."
-}
-```
-
-Grok (xAI) example ([`examples/config.grok.json`](https://github.com/javadzareei/review-ledger/blob/main/examples/config.grok.json)):
-
-```json
-{
-  "provider": "grok",
-  "model": "grok-4.7",
-  "fallback": [
-    "grok-4.6"
-  ],
-  "attach_max_chars": 400000,
-  "system": "You are an independent technical reviewer. Answer only the task in the prompt."
-}
-```
-
-| Key | Type | Default | Precedence |
-|---|---|---|---|
-| `provider` | string | `"gemini"` | Brief `provider:` > `--provider` > `config.json` > `"gemini"` |
-| `model` | string | *(none)* | Brief `model:` > `--model` > `config.json` > `REVIEW_LEDGER_MODEL` > `GEMINI_MODEL` / `XAI_MODEL` |
-| `fallback` | list of strings | `[]` | Brief `fallback:` > `config.json` |
-| `attach_max_chars` | positive integer | `400000` | Brief `attach_max_chars:` > `config.json` > `400000` |
-| `extra_deny_attach` | list of regex strings | `[]` | `config.json` only; added to the built-in deny list |
-| `system` | string | built-in neutral reviewer prompt | Brief `system:` > `config.json` > built-in default |
-| `max_tokens_per_run` | positive integer | *(no limit)* | `--max-tokens-per-run` > `config.json` |
-| `max_cost_usd` | positive number | *(no limit)* | `--max-cost-usd` > `config.json` |
-
-`extra_deny_attach` refuses more `attach:` paths, for example `["\\.csv$", "(^|/)customers/"]`. Each pattern is a Python regular expression, searched case-insensitively anywhere in the repo-relative path, so use `^`, `$` or `(^|/)` to anchor it. The built-in deny list (`.env`, `secrets/`, `*.key`, `*.pem`, `.git`) and the `--policy` approval always apply as well. A denied path or an invalid pattern exits `2`.
-
-> Note: `<queue>/config.json` is strictly validated (unknown keys or wrong types exit `2`). Triage escalation settings (`--escalate-severities` and `--sample-size`) are CLI flags on `triage triage` and `triage scan`, not `<queue>/config.json` keys.
-
-## Brief front matter reference
-
-Briefs live at `<queue>/briefs/<ID>.md` (filenames must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$`; `README.md` is ignored). Opening and closing `---` delimiters must start at column 0; inline `#` comments after unquoted values are stripped; unknown keys raise exit code `2`.
-
-| Key | Type | Default | Valid values / notes |
-|---|---|---|---|
-| `id` | string | *(optional)* | Human-readable brief ID; the filename stem determines `<ID>` in `<queue>/answers/` |
-| `provider` | string | `"gemini"` | Registered provider name (`gemini`, `grok`); API keys are resolved lazily per brief's effective provider |
-| `model` | string | *(unset)* | Highest-precedence model ID override |
-| `fallback` | list of strings | `[]` | Models tried in order on overload, timeout, network, HTTP `400`/`404` errors or empty/blocked answers (not on `401`/`403`) |
-| `mode` | string | `"answer"` | `"answer"` (normal review; non-empty prompt required) or `"probe"` (capability probe; prompt may be empty) |
-| `thinking` | string | `"high"` *(Gemini)*; *(unset on Grok)* | Gemini: `"minimal"`, `"low"`, `"medium"`, `"high"`, `"off"` (`gemini-2.*` only), or a non-negative integer token budget (`"4096"`). Grok: `"none"` (alias `"off"`), `"low"`, `"medium"`, `"high"`, or `"xhigh"` (omitted by default so the model uses its own default). |
-| `temperature` | float | *(unset)* | Any finite number |
-| `system` | string | built-in default | Supports single/double quotes and YAML `\|` / `>` block scalars |
-| `note` | string | *(unset)* | Free-form metadata note (may be empty, including unquoted `note:`; not sent to the API) |
-| `code_execution` | boolean | `false` | Enables server-side Python code execution (`codeExecution` on Gemini, `code_interpreter` on Grok) |
-| `url_context` | boolean | `false` | Enables Gemini URL context tool (rejected on Grok) |
-| `search` | boolean | `false` | Enables Google Search grounding on Gemini or `web_search` on Grok |
-| `stream` | boolean | `false` | `false` = single non-streaming HTTP response (`"one piece"`), `true` = Server-Sent Events (SSE) streaming (`"streamed"`). Use `true` for long answers: a streamed one may take 20 minutes, one piece only 10 |
-| `max_output_tokens` | integer | `32768` | Maximum output tokens requested from the model. On Gemini, thinking counts too: when an answer is cut off, lower `thinking` or raise this |
-| `attach_max_chars` | integer | `400000` | Maximum combined characters across all attached files |
-| `attach` | list of strings | `[]` | Repo-relative UTF-8 file paths (in `mode: probe`, optional extra model IDs to probe first) |
-
-## Defaults and limits
-
-| Setting | Default | Notes |
-|---|---|---|
-| Batch size (`--max`) | `3` briefs / run | Must be `>= 1`; excess due briefs remain queued for the next run |
-| Wall-clock run budget (`--budget-minutes`) | `40` minutes | Must be finite and `>= 0`; requests are skipped with exit `3` if fewer than `30 s` remain (`MIN_REQUEST_TIMEOUT`) |
-| Tokens and cost of a run (`--max-tokens-per-run`, `--max-cost-usd`) | no limit | Checked before each brief, so one brief can pass it ([details](#cost-provider-terms-and-security)) |
-| Provider request timeouts | `600 s` one-piece; streamed `600 s` until the first output, then `240 s` idle, `1200 s` in total | Shared defaults across `gemini` and `grok`, clamped to remaining run budget; probe timeout `120 s`, list timeout `60 s` |
-| Retries per model | `3` tries, max wait `90 s` | Retries HTTP `429` and `5xx`, honoring server `Retry-After` / `retryDelay`; drops/timeouts fall through to next fallback model |
-| `attach_max_chars` | `400,000` chars | Combined length across all files in `attach:` |
-| `max_output_tokens` | `32,768` tokens | Configurable per brief |
-| Probe model cap | `8` models | `probe` tests at most 8 candidate text models (`--extra-model` / `attach:` entries first) |
-
-## Exit codes
-
-`review-ledger brief run` and `review-ledger brief probe`:
-
-| Exit code | Meaning |
-|---|---|
-| `0` | Every due brief received a non-empty answer (or no briefs were due). |
-| `1` | At least one brief failed permanently (non-`429` 4xx refusal, blocked prompt, truncation, empty answer, malformed response, or a network failure such as DNS, TLS or a refused connection). |
-| `2` | Invalid brief, bad configuration, invalid flags/Git ref/path/symlink, missing API key, or a file error on one brief (the other briefs still run). |
-| `3` | Every model tried was busy: rate limiting (HTTP `429`), transient overload (HTTP `500`/`502`/`503`/`504`), a timeout or dropped connection, or an exhausted wall-clock budget (`"service_busy": true` in `<ID>.failed.json`). Retry later. |
-
-`review-ledger brief new` exits `0` when it wrote the briefs, and `2` when it wrote nothing.
-
-`review-ledger triage ...` commands exit `0` on success and `1` on validation or I/O errors (or `2` on invalid CLI arguments). `triage comment` exits `3` when GitHub refuses the token (HTTP `401`, `403` or `404`, as on a pull request from a fork); nothing was posted.
-
-## Cost, provider terms, and security
-
-- **API cost and quota:** Combining large attachments (up to `400,000` characters) with reasoning models, high reasoning effort (`thinking: high` or `xhigh`), and server-side tools (`code_execution: true` / `search: true`) can consume substantial quota or incur significant API charges. On Grok (xAI), reasoning tokens are billed as output tokens, long-context prompts above a model's threshold are billed at higher rates, and server-side tools (`code_interpreter`, `web_search`) carry per-invocation fees in addition to tokens (see [xAI API Pricing](https://docs.x.ai/developers/pricing)); when returned by the API, `usage.cost_in_usd_ticks` is converted to `cost_usd` in `<ID>.md`. When testing, start with smaller attachments, lower `thinking`, and `code_execution: false`.
-- **Limit what one run can use.** `--max-tokens-per-run 200000` stops a run once its requests have used that many tokens.
-  `--max-cost-usd 0.50` does the same with the cost that the provider reports. Only `grok` reports one, so a cost limit
-  refuses `gemini` briefs with exit code `2`.
-  - The limit is checked before each brief, not inside one. The last brief that is sent can pass it, with its retries and
-    fallback models. The other briefs wait for the next run, and the output says why.
-  - Refused, truncated and broken answers count too. After a request without a token count or cost, for example a timeout,
-    nothing more is sent, because the limit can no longer be checked. Only an HTTP error without any answer counts as zero.
-    If a provider charges for a request that it refuses with an error, a cost limit does not see that fee. xAI lists a fee
-    for requests that it stops under its usage guidelines (see [xAI API Pricing](https://docs.x.ai/developers/pricing)).
-  - A run does not know what earlier runs used, so also set a spending limit in your provider account.
-  - In CI, put the limit on the command line: with `--revision`, `config.json` comes from the reviewed commit.
-- **Gemini terms and data retention.** Where Google's unpaid data-use terms apply,
-  submitting sensitive, confidential, or personal material is prohibited. Check billing for
-  the actual Cloud project, the applicable data-use terms and the supported region before sending
-  repository material. [Gemini API Additional Terms](https://ai.google.dev/gemini-api/terms)
-- **Grok API terms and data retention.** Before sending repository material, check your plan,
-  billing, region, and the agreement governing confidentiality, processing and retention.
-  The runner requests `store: false` in the Responses API. Check your API agreement for any other
-  applicable retention and processing. [Grok API terms](https://x.ai/legal/terms-of-service-enterprise)
-- **Attachment and output controls.** An external JSON policy approves exact repository-relative
-  attachment paths. An omitted policy approves zero attachments. Known credential patterns and
-  configured provider keys are checked before sending (a key value shorter than 16 characters, such as
-  a `test` placeholder, is ignored). The runner redacts matches from responses, diagnostics and
-  triage reports before saving them, including raw-response projections. Each attached file sits
-  between a start and an end line that carry a fresh random tag, so a file cannot fake its own end
-  and pass text off as instructions. Files are opened without following symbolic links. Model and
-  file text printed to the terminal or a CI log shows control characters as escapes such as `\x1b`.
-  Inspect the input and output
-  yourself for confidential material that does not match a credential pattern. Keep the checkout and
-  approved output directories writable only by trusted users during a run.
-- **Review authority.** Prompts, answers, triage reports and suggested patches are untrusted review
-  material. A triage classification, including reviewer agreement, is a signal for a human reviewer.
-  Apply a suggested patch only after a human authorizes it.
-- **GitHub Actions.** The templates use immutable checkouts, full action SHAs and read-only
-  repository tokens. One job is the exception: `comment` in `review-comment.yml` may write to pull requests.
-  Configure the `review-provider` environment with required reviewers and deployment rules limited to the
-  protected default branch before adding its provider secret or enabling the brief workflow. Use this workflow only if your repository plan supports those controls.
-  The workflow reads its attachment policy from the approved environment and disables provider-side
-  tools. Unattended triggers ship disabled. Triage without publishing uses read-only validation.
-  The protected default branch can generate artifacts containing only the validated output files.
-  Inspect artifacts before adding any record to Git, and restrict access and retention to suit the data.
-  [GitHub environment protection rules](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)
-
-## Troubleshooting
-
-- **A brief failed or exited `3` — how do I inspect and retry it?**
-  Open `<queue>/answers/<ID>.failed.json` to inspect `error`, `service_busy`, `attempts`, and any saved `partial_responses` or `empty_responses`. A failed attempt leaves the current fingerprint due: simply re-run `review-ledger brief run` (in Actions, dispatch the approved commit with the brief ID). An answer that was cut off (`finish reason MAX_TOKENS` on Gemini, `max_output_tokens` on Grok) needs a change first: lower `thinking` or raise `max_output_tokens` in the brief. Once a later run succeeds, `review-ledger` automatically removes the stale `<ID>.failed.json`.
-- **The LLM returned malformed JSON in an immutable answer — how do I keep `triage scan` green?**
-  Do not edit the recorded answer in place. Compute its SHA-256 (`sha256sum path/to/file.md`) and add an entry to an allowlist kept outside the reviewed repository, passed with `--known PATH` (see [`examples/known-invalid.json`](https://github.com/javadzareei/review-ledger/blob/main/examples/known-invalid.json)). `triage scan` pins the normalized path (relative paths start at the working directory) and the exact 64-hex SHA-256. Copying or editing the record invalidates the exception.
-- **Exit code `2` on `brief run`:**
-  Check stderr (or GitHub Actions annotations) for: missing `GEMINI_API_KEY` or `XAI_API_KEY`; `no model configured` (set `REVIEW_LEDGER_MODEL`, `GEMINI_MODEL`/`XAI_MODEL`, `--model`, `<queue>/config.json`, or `model:`); the placeholder `"<git-sha>"` still in the brief; missing, unapproved or denied `attach:` path (including symlinks, `..`, or `attach_max_chars` exceeded); invalid front matter (`thinking: off` is rejected on non-`gemini-2.*` models; `url_context: true` or numeric `thinking` budgets are rejected on `grok`; `mode: answer` requires a non-empty prompt).
-- **`subject_commit must be a lowercase Git revision in hex`:**
-  The first brief was sent with `<git-sha>` still in it (releases up to 0.2.2 allow that), and the checker copied it. Recorded answers are not edited, so send a new pair of briefs; `brief new` fills in the commit.
-- **Why was my brief skipped (`no brief is waiting for an answer`)?**
-  `brief run` looks in `reviews/queue/briefs/` below the current directory, so start it in the root of your repository or pass `--root`.
-  `brief run` reuses a complete answer for the same input fingerprint, including when it needs to restore the output files. A brief that already has a non-empty `<queue>/answers/<ID>.md` is not sent again, even after its attachments, settings or `--revision` change, so the recorded answer stays as it is; add a new brief to review changed inputs. It also skips briefs with matching fingerprints at `--skip-same-as REF`, files named `README.md`, files outside `--only`, and sends beyond `--max` (default `3`), `--max-tokens-per-run` or `--max-cost-usd`.
-- **`triage triage` or `triage answer` reports an error:**
-  Verify argument order for `triage triage` (`<findings>` first, `<checks>` second) and that `checks_review` matches the findings `review_id`. For `triage answer`, ensure the Markdown file ends with a single ```json block and no trailing prose, and that `<git-sha>` was replaced with the real commit hash matching `--commit`. For generated structured records, `triage scan --generated` checks final placement, uniqueness, and the ID in the filename.
+- [Providers](https://github.com/javadzareei/review-ledger/blob/main/docs/providers.md#providers) — endpoints, API key and model environment variables, and provider notes.
+- [Export to GitHub Code Scanning](https://github.com/javadzareei/review-ledger/blob/main/docs/github.md#export-to-github-code-scanning) — write a SARIF file from a triage report.
+- [Import findings from SARIF](https://github.com/javadzareei/review-ledger/blob/main/docs/github.md#import-findings-from-sarif) — turn a SARIF 2.1.0 report into a findings record.
+- [Import review comments of a pull request](https://github.com/javadzareei/review-ledger/blob/main/docs/github.md#import-review-comments-of-a-pull-request) — turn another reviewer's comments into a findings record.
+- [Summary comment on a pull request](https://github.com/javadzareei/review-ledger/blob/main/docs/github.md#summary-comment-on-a-pull-request) — post and update one triage summary comment.
+- [CLI reference](https://github.com/javadzareei/review-ledger/blob/main/docs/reference.md#cli-reference) — every command, its purpose and its key flags.
+- [Configuration](https://github.com/javadzareei/review-ledger/blob/main/docs/reference.md#configuration-queueconfigjson) — the keys of `<queue>/config.json` and their precedence.
+- [Brief front matter reference](https://github.com/javadzareei/review-ledger/blob/main/docs/reference.md#brief-front-matter-reference) — every brief key, its type and its valid values.
+- [Defaults and limits](https://github.com/javadzareei/review-ledger/blob/main/docs/reference.md#defaults-and-limits) — batch size, budgets, timeouts and retries.
+- [Exit codes](https://github.com/javadzareei/review-ledger/blob/main/docs/reference.md#exit-codes) — what each exit code means, per command group.
+- [Cost, provider terms, and security](https://github.com/javadzareei/review-ledger/blob/main/docs/cost-and-security.md#cost-provider-terms-and-security) — read this before you send your own code to a provider.
+- [Troubleshooting](https://github.com/javadzareei/review-ledger/blob/main/docs/troubleshooting.md#troubleshooting) — failed briefs, exit code 2, skipped briefs and triage errors.
 
 ## Documentation
 
