@@ -88,6 +88,10 @@ _URL_PASSWORD = re.compile(
 _PLACEHOLDERS = frozenset({"password", "passwd", "pass", "pwd", "secret", "changeme"})
 # A value made only of lowercase words, such as "settings.api_token_value2", is a name in code.
 _WORD_PATH = re.compile(r"[a-z]+[0-9]*(?:[._-][a-z]+[0-9]*)+")
+# Mixed-case member references are more ambiguous than lowercase paths. Recognize only
+# familiar code-reference roots, word-shaped components and short numeric suffixes.
+_CODE_ROOTS = frozenset({"self", "this", "settings", "config", "response"})
+_CODE_WORD = re.compile(r"[A-Z]?[a-z]{2,}+[0-9]{0,2}(?:(?:[A-Z][a-z]++|[A-Z]{2,4}(?![a-z]))[0-9]{0,2})*+")
 # The key in a reference such as "/run/secrets/db2#DB_PASSWORD".
 _WORD = re.compile(r"[a-z]+[0-9]*|[A-Z][a-z]+|[A-Z]+(?:_[A-Z0-9]+)*")
 _ENV_NAME = re.compile(r"[A-Z0-9_]+")
@@ -146,13 +150,22 @@ def _is_name(value: str) -> bool:
     return _is_path(value) or _WORD_PATH.fullmatch(value) is not None
 
 
-def _bare_value_counts(value: str) -> bool:
+def _is_code_reference(value: str) -> bool:
+    root, dot, members = value.partition(".")
+    return bool(dot and root in _CODE_ROOTS) and all(
+        _CODE_WORD.fullmatch(word) for member in members.split(".") for word in member.split("_")
+    )
+
+
+def _bare_value_counts(value: str, *, code_assignment: bool = False) -> bool:
     """Whether a value after a credential name is long and opaque enough to be a secret."""
     if len(value) < 20 or not (any(c.isdigit() for c in value) and any(c.isalpha() for c in value)):
         return False
     # A path such as /run/secrets/db_password is where a secret is kept, not the secret. Base64
     # keys also contain "/", so a path counts only when every part is written like a name. The same
     # holds for names joined by "#" or "&", such as "/run/secrets/db2#password".
+    if code_assignment and _is_code_reference(value):
+        return False
     parts = [part for part in _JOINTS.split(value) if part]
     return not (
         any(_is_name(part) for part in parts)
@@ -179,9 +192,13 @@ class _Run:
                 break
         self.last_mixed = min(last_digit, last_alpha)
 
-    def counts_from(self, text: str, start: int) -> bool:
+    def counts_from(self, text: str, start: int, *, code_assignment: bool = False) -> bool:
         """Whether the part of the run from ``start`` on is a secret."""
-        return self.ends_well and self.last_mixed >= start and _bare_value_counts(text[start:self.end])
+        return (
+            self.ends_well
+            and self.last_mixed >= start
+            and _bare_value_counts(text[start : self.end], code_assignment=code_assignment)
+        )
 
 
 def _long_run(name: re.Match[str], text: str, quotes_before: int) -> re.Pattern[str]:
@@ -201,6 +218,20 @@ def _long_run(name: re.Match[str], text: str, quotes_before: int) -> re.Pattern[
         begin -= 1
     in_query = begin and text[begin - 1] in "?&"
     return _QUERY_RUN if in_query or not _ENV_NAME.fullmatch(text, begin, start - 1) else _JOINED_RUN
+
+
+def _code_target_boundary(text: str, start: int) -> bool:
+    """Recognize bare assignment names or dotted Python-style attribute targets."""
+    if start == 0 or text[start - 1].isspace():
+        return True
+    if text[start - 1] != ".":
+        return False
+    begin = start
+    while begin and (text[begin - 1].isalnum() or text[begin - 1] in "_."):
+        begin -= 1
+    return (begin == 0 or text[begin - 1].isspace()) and re.fullmatch(
+        r"(?:[A-Za-z_][A-Za-z0-9_]*\.)+", text[begin:start]
+    ) is not None
 
 
 def _checked_spans(text: str) -> list[tuple[int, int, str]]:
@@ -224,13 +255,22 @@ def _checked_spans(text: str) -> list[tuple[int, int, str]]:
         # Once a value counts it covers the rest of the run, so later names inside it add nothing.
         if start <= counted_to:
             continue
+        # The mixed-case exemption is for unquoted code assignments, not query
+        # parameters, quoted values or environment variables.
+        left = name.group().rstrip()
+        code_assignment = (
+            left.endswith("=")
+            and not left[:-1].strip().isupper()
+            and _code_target_boundary(text, name.start())
+            and not any(count % 2 for count in quotes.values())
+        )
         # The short run still decides too, so a longer one never hides what it finds.
         counts, end = False, start
         for pattern in (_VALUE_RUN, _long_run(name, text, quotes.get(text[start - 1], 0))):
             run = runs.get(pattern)
             if run is None or start > run.end:
                 run = runs[pattern] = _Run(pattern, text, start)
-            counts = counts or run.counts_from(text, start)
+            counts = counts or run.counts_from(text, start, code_assignment=code_assignment)
             end = max(end, run.end)
         if counts:
             counted_to = end

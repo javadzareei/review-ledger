@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## 0.6.0 (2026-12-30)
+
+A `high` finding now goes to a person even when both models agree on it, the two briefs of a review can go to models of two companies, and you can see how often each reviewer was right. Three things to know before you upgrade:
+
+- **You will have more to read.** Before, only `critical` findings were escalated in spite of agreement. A `high` one was listed under `Accepted`, and nobody saw it unless the spot-check drew it. There is no switch for this, and `--escalate-severities` does not change it.
+- The spot-check draws from the agreed `medium`, `low` and `info` findings, so a report of the same records can name another finding than before.
+- Some lines of code that stopped a brief are now sent, see the last entry.
+
+Record formats and exit codes stay the same.
+
+- `triage` escalates an agreed `high` finding with the reason "high finding: a person confirms it even when both readers agree". Two models that agree can both be wrong.
+- `brief new --checker-provider grok` sends the second brief to another provider. A policy is for one provider, so the second brief gets its own from `--checker-policy`. Without these options every file is the same as before.
+- `review-ledger triage accuracy DIR` shows how often each reviewer was right, from the decisions you recorded with `triage decide` ([#96](https://github.com/javadzareei/review-ledger/issues/96), second part). It gives the share with a 95 % range, and it cannot show faults that nobody found. When two decision records for the same findings file disagree, the longer one counts, and the report says how many it left out.
+- `review-ledger triage import-comments` turns the saved review comments of a GitHub pull request into a `review-findings/1` record, so you can check another reviewer's comments too ([#98](https://github.com/javadzareei/review-ledger/issues/98), by [@mdabydeen](https://github.com/mdabydeen)).
+- The credential check no longer refuses names in code such as `token = self.oauth2Client.accessToken` ([#125](https://github.com/javadzareei/review-ledger/issues/125), by [@Devesh-Yadav10](https://github.com/Devesh-Yadav10)). This holds for values without quotes that start with `self.`, `this.`, `config.`, `settings.` or `response.` and consist of words with at most two digits after each. Other names, such as `client.oauth2Client.accessToken`, are still refused.
+
 ## 0.5.0 (2026-12-27)
 
 Credentials with `&` or `#` in them are found before anything is sent to a provider, and you can keep what you decided about each finding. Two things to know before you upgrade:

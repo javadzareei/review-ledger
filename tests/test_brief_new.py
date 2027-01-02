@@ -372,3 +372,67 @@ def test_the_extra_deny_patterns_of_the_queue_configuration_apply(
     assert new(shop, "data/private/a.txt", "--policy", str(policy)) == 2
     assert message in capsys.readouterr().err
     assert written(shop) == ["config.json"] and not policy.exists()
+
+
+def test_another_provider_checks_the_first_one_with_a_policy_of_its_own(
+    shop: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    first, second = tmp_path / "first.json", tmp_path / "second.json"
+    options = ("--provider", "gemini", "--checker-provider", "grok")
+    places = ("--policy", str(first), "--checker-policy", str(second))
+    assert new(shop, "src/cart.py", *options, *places) == 0
+
+    for brief_id, provider, policy in (("REV-001", "gemini", first), ("CHK-001", "grok", second)):
+        meta, _ = read(shop, brief_id)
+        assert meta["provider"] == provider
+        # Exactly what the brief attaches: the first provider's policy does not approve the answer.
+        assert attachment_policy(policy, shop) == (provider, frozenset(meta["attach"]))
+
+    out = capsys.readouterr().out
+    assert "GEMINI_API_KEY and XAI_API_KEY" in out
+    assert f"--only REV-001 --policy {first} " in out and f"--only CHK-001 --policy {second} " in out
+
+
+def test_two_policies_are_printed_when_no_place_is_named(
+    shop: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert new(shop, "src/cart.py", "--checker-provider", "grok") == 0
+    out = capsys.readouterr().out
+    assert "approves what REV-001 attaches" in out and "approves what CHK-001 attaches" in out
+    assert out.count('"provider": "gemini"') == out.count('"provider": "grok"') == 1
+    assert "--policy <first policy file>" in out and "--policy <second policy file>" in out
+    assert written(shop) == ["CHK-001.md", "REV-001.md"]
+
+
+def test_naming_the_same_provider_twice_changes_nothing(
+    shop: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    one, two = tmp_path / "one.json", tmp_path / "two.json"
+    assert new(shop, "src/cart.py", "--policy", str(one)) == 0
+    (shop / "reviews" / "queue" / "briefs" / "REV-001.md").rename(tmp_path / "REV-001.md")
+    (shop / "reviews" / "queue" / "briefs" / "CHK-001.md").rename(tmp_path / "CHK-001.md")
+    capsys.readouterr()
+    assert new(shop, "src/cart.py", "--checker-provider", "gemini", "--policy", str(two)) == 0
+    assert one.read_bytes() == two.read_bytes()
+    for name in ("REV-001.md", "CHK-001.md"):
+        written_again = shop / "reviews" / "queue" / "briefs" / name
+        assert written_again.read_bytes() == (tmp_path / name).read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (["--checker-provider", "grok", "--policy", "one"], "give both --policy and --checker-policy"),
+        (["--checker-provider", "grok", "--checker-policy", "one"], "give both --policy and"),
+        (["--checker-policy", "one"], "needs a --checker-provider"),
+        (["--checker-provider", "grok", "--policy", "one", "--checker-policy", "one"], "two different"),
+        (["--checker-provider", "nobody"], "nobody"),
+    ],
+)
+def test_options_that_do_not_fit_together_write_nothing(
+    shop: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], arguments: list[str], message: str,
+) -> None:
+    places = [str(tmp_path / "one.json") if word == "one" else word for word in arguments]
+    assert new(shop, "src/cart.py", *places) == 2
+    assert message in capsys.readouterr().err
+    assert not (tmp_path / "one.json").exists() and written(shop) == []

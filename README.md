@@ -5,11 +5,11 @@
 [![CI](https://github.com/javadzareei/review-ledger/actions/workflows/ci.yml/badge.svg)](https://github.com/javadzareei/review-ledger/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/javadzareei/review-ledger/blob/main/LICENSE)
 
-**Two LLMs review your code and check each other. You only read where they disagree.**
+**Two LLMs review your code and check each other. You read only what still needs a person.**
 
 ![Terminal recording: review-ledger triages the example review offline and lists the four findings a person must read](https://raw.githubusercontent.com/javadzareei/review-ledger/main/docs/demo/quickstart.gif)
 
-<sub>A real run of the offline quick start on the repository's synthetic example data. To redraw it after a change, run `vhs docs/demo/quickstart.tape` from the repository root ([VHS](https://github.com/charmbracelet/vhs)).</sub>
+<sub>A real run of the offline quick start, on made-up data.</sub>
 
 One AI review is cheap but often wrong, and reading every line of every answer defeats the point.
 `review-ledger` sends a review brief to one model, has a second model check each finding against the
@@ -27,7 +27,7 @@ Here is the triage for a sample review (4 findings, 1 new finding from the check
 
 The accepted and unverifiable findings are listed separately below the escalated ones. The triage part
 runs offline; sending briefs needs a Gemini or xAI (Grok) API key today. More providers are open as
-[good first issues](https://github.com/javadzareei/review-ledger/labels/good%20first%20issue).
+[help wanted](https://github.com/javadzareei/review-ledger/labels/help%20wanted) issues.
 
 Python 3.11+, standard library only at runtime: `pip install review-ledger`.
 
@@ -37,7 +37,7 @@ Instead of trusting one AI review or reading every line of every model response,
 
 1. **Reviewer A finds issues.** You queue a Markdown review request (**brief**) with attached source files; `review-ledger` sends it to an LLM, stores the raw provider response and rendered Markdown under `<queue>/answers/`, and records SHA-256 hashes of the brief, attached files, and stored response. Reviewer A outputs a structured JSON list of issues (`review-findings/1`).
 2. **Reviewer B verifies each issue.** A second model independently checks Reviewer A's claims against the same source files and emits a structured JSON verification record (`review-checks/1`).
-3. **Triage filters what a human must read.** `review-ledger triage` pairs the two records and surfaces only disagreements, unchecked items, high-severity unverifiable claims, decision-relevant items, new findings raised by Reviewer B, and a **deterministic SHA-256-seeded random spot-check** of the findings that would otherwise be accepted (repeatable audit sampling that uses the SHA-256 hash of the findings file to pick the same subset of findings every time for human inspection).
+3. **Triage filters what a human must read.** `review-ledger triage` pairs the two records and surfaces only disagreements, unchecked items, critical and high findings even when both models agree, unverifiable claims from medium up, decision-relevant items, new findings raised by Reviewer B, and a **deterministic SHA-256-seeded random spot-check** of the findings that would otherwise be accepted (repeatable audit sampling that uses the SHA-256 hash of the findings file to pick the same subset of findings every time for human inspection).
 
 ## What it does
 
@@ -54,7 +54,7 @@ Instead of trusting one AI review or reading every line of every model response,
    - Separates **Escalated** items, **Accepted** items (agreed by both reviewers and not escalated), and **Unverified (not escalated)** items (so low-severity `cannot_verify` claims are never mislabelled as accepted).
    - Binds checker verdicts to the exact findings file SHA-256 and its subject revision. Use `--legacy` to read historical unbound checks explicitly.
    - Keeps what a person decided about each finding (`review-decisions/1`), so that you can look up later which finding was right.
-   - Tolerates immutable malformed historical records via an allowlist keyed by normalized path and exact SHA-256 (`reviews/known-invalid.json`).
+   - Tolerates immutable malformed historical records via an allowlist keyed by normalized path and exact SHA-256, kept outside the reviewed repository and passed with `--known PATH`.
 
 ## Requirements
 
@@ -145,7 +145,7 @@ The first command prints this report (also saved at [`examples/answers/CHK-001.t
 
 **How to read it:** the rows under `Escalated` are for you, and the last column says why. `Accepted` rows are findings on
 which both models agree; nobody has verified them. `Unverified` rows are minor claims the checker could not check. The
-sample is small, so most of it is escalated. In a longer review, agreed findings that the spot-check does not draw move
+sample is small, so most of it is escalated. In a longer review, agreed medium, low and info findings that the spot-check does not draw move
 to `Accepted`, and that is the reading you save.
 
 > Note: `accepted` counts only `agree` findings that were **not** escalated. This sample has two `agree` verdicts and both go to a person: `REV-001-F4` because `decision_relevant` is `true`, and `REV-001-F2` because the spot-check drew it as the only finding that would otherwise be accepted. So the 4 findings split into `0` accepted, `1` disputed, `1` not verifiable, `0` unchecked, and `2` agreed-but-escalated (`4` escalated in total, including the checker's new finding `CHK-001-N1`). With more agreed findings, those the spot-check does not draw are listed under `Accepted`.
@@ -159,7 +159,7 @@ to `Accepted`, and that is the reading you save.
 
 You need a Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey), or an xAI key (see [Providers](#providers)).
 Read [Cost, provider terms, and security](#cost-provider-terms-and-security) before you send your own code. This example
-sends one public file, `review_ledger/triage.py` from this repository (about 57 kB).
+sends one public file, `review_ledger/triage.py` from this repository (about 63 kB).
 
 Copy the example brief into the queue and fill in the commit under review:
 
@@ -238,6 +238,16 @@ cat reviews/queue/answers/CHK-001.triage.md
 - **What to look for:** `--focus "lost updates and race conditions"` replaces the default question. You can also edit the briefs.
 - **The policy** approves exactly these files and the first answer. It never goes into the repository, and an existing file is
   not replaced. Without `--policy` the command prints it, so that you can save it yourself.
+- **Two companies** (new in 0.6.0): a model of another company is less likely to share the first one's blind spots, so its
+  agreement says more.
+  `--checker-provider grok` sends the second brief there, with a policy file of its own:
+
+  ```bash
+  review-ledger brief new src/cart.py --checker-provider grok \
+    --policy ~/cart-review.json --checker-policy ~/cart-check.json
+  ```
+
+  The command prints the two runs with the right file for each. You need both API keys.
 - **The commit:** the briefs name the current commit, so files with changes that are not committed are refused.
   `--allow-dirty` accepts them.
 - **The next review** gets the next free number, here `REV-002` and `CHK-002`. No brief or answer is ever replaced.
@@ -271,6 +281,17 @@ overwritten, and the newest decision counts. `triage scan` refuses the decisions
 [The format and its reasons](https://github.com/javadzareei/review-ledger/blob/main/docs/DESIGN.md#decisions-of-a-person-review-decisions1)
 are in the design notes, and [`examples/records/REV-001.decisions.json`](https://github.com/javadzareei/review-ledger/blob/main/examples/records/REV-001.decisions.json) is a small example.
 
+**How often was each reviewer right?** (new in 0.6.0)
+
+```bash
+review-ledger triage accuracy reviews/queue/answers
+```
+
+This prints one line per reviewer: how many findings were accepted, rejected, duplicates or still undecided, and the share that
+was right among the decided ones, with a 95 % range, because 3 of 4 and 75 of 100 are not the same evidence. It says nothing about
+faults that nobody found. Keep one decision record for each findings file: when two of them disagree, the longer one
+counts, and a line under the table says how many were left out.
+
 **Probing available models:**
 
 ```bash
@@ -297,7 +318,7 @@ On success, `--json` replaces the table on stdout with one JSON object. It conta
 
 - **Shared model env var:** `REVIEW_LEDGER_MODEL` applies to whichever provider is active (and takes precedence over `GEMINI_MODEL` and `XAI_MODEL`).
 - **Grok (`grok`) notes:** Uses the xAI Responses API (`POST /v1/responses`) with `Authorization: Bearer <XAI_API_KEY>` and `"store": false` (stateless single-turn briefs). Renders any returned reasoning summary under `## Reasoning summary` before the answer body (omitting `encrypted_content`, which stays in `<ID>.response.json`), and maps `usage` tokens plus `cost_in_usd_ticks` (`cost_usd`) into the answer metadata.
-- **Verification scope:** The `grok` provider (like `gemini`) is verified offline with synthetic fixtures in automated tests and has not been tested against the live xAI API in this repository.
+- **Verification scope:** A weekly [workflow](https://github.com/javadzareei/review-ledger/actions/workflows/live-provider.yml) runs the quickstart against the live Gemini API. The `grok` provider is tested offline with synthetic fixtures only, and has not been tested against the live xAI API in this repository.
 
 ## Sample rendered answer
 
@@ -337,6 +358,41 @@ and escalation reasons. Repository-relative paths preserve line numbers and incl
 `none`, absolute paths and parent traversal produce results without a source location, so they
 cannot be annotated inline. The example records refer to fictional source files.
 
+## Import findings from SARIF
+
+Import a local SARIF 2.1.0 report without calling a provider:
+
+```bash
+review-ledger triage import codeql.sarif --id REV-012 --commit 4f2c1ab -o REV-012.findings.json
+review-ledger triage check REV-012.findings.json
+```
+
+Use `--run 1` (or another 1-based index) when the report has multiple runs,
+`--file PATH` to add subject files and `--reader NAME` to override the tool name.
+When available, version-control provenance supplies the commit. Suppressed and
+non-finding results are skipped; absolute or unsafe paths are not imported.
+
+## Import review comments of a pull request
+
+New in 0.6.0: the comments that another reviewer left on a pull request become a findings record.
+
+```bash
+gh api repos/OWNER/REPO/pulls/42/comments --paginate > comments.json
+review-ledger triage import-comments comments.json --id REV-042 --author "coderabbitai[bot]" -o REV-042.findings.json
+review-ledger triage check REV-042.findings.json
+```
+
+`triage import-comments` reads the saved paged output of `gh api .../pulls/N/comments --paginate` —
+either a single JSON list or several concatenated lists, one per page — and writes one
+`review-findings/1` record. Each finding is one comment classified by the rules on the issue:
+`finding_id` is `C` plus the comment's `id`, `file_line` is the path with `original_start_line` and
+`original_line` (the path alone for a whole-file comment), `claim` is the comment text with
+HTML comments and `<details>` blocks removed and whitespace shortened, and `patch` is the first
+`suggestion` block (else `null`). Replies are not findings; they are counted in the summary line.
+Without `--author` the comments must come from one author; without `--commit` they must come from
+one commit. `--severity` sets every finding's severity (default `medium`), and `--commit` picks one
+commit when the file spans more than one. An existing output file is never overwritten.
+
 ## Summary comment on a pull request
 
 ```bash
@@ -366,7 +422,7 @@ Run `review-ledger --version` to print the installed version, or pass `-h` to an
 
 | Command | Purpose | Key flags and defaults |
 |---|---|---|
-| `review-ledger brief new FILE...` | Write both briefs and the policy for a review of these files; sends nothing | `--root .`, `--queue reviews/queue`, `--policy PATH` (a new file outside the repository; printed without it), `--focus TEXT`, `--provider gemini\|grok` (default: from `config.json`, or `gemini`), `--allow-dirty` |
+| `review-ledger brief new FILE...` | Write both briefs and the policy for a review of these files; sends nothing | `--root .`, `--queue reviews/queue`, `--policy PATH` (a new file outside the repository; printed without it), `--focus TEXT`, `--provider gemini\|grok` (default: from `config.json`, or `gemini`), `--checker-provider gemini\|grok` (default: the same) with `--checker-policy PATH`, `--allow-dirty` |
 | `review-ledger brief run` | Send unanswered briefs in `<queue>/briefs/` | `--root .`, `--queue reviews/queue`, `--max 3`, `--only ID`, `--skip-same-as REF`, `--budget-minutes 40`, `--max-tokens-per-run N`, `--max-cost-usd USD`, `--provider gemini\|grok`, `--model ID`, `--config PATH`, `--policy PATH`, `--revision REF`, `--output-dir PATH` |
 | `review-ledger brief probe` | List accessible models and test text + code execution (needs only the provider's API key) | `--provider gemini\|grok` (default `gemini`), `--extra-model ID` (repeatable), `--budget-minutes 40`, `--out-dir DIR`, `--id ID`, `--json` |
 | `review-ledger triage check PATH...` | Validate one or more Markdown or `.json` records | Positional `paths` (`review-findings/1`, `review-checks/1` or, as `.json`, `review-decisions/1`) |
@@ -376,6 +432,9 @@ Run `review-ledger --version` to print the installed version, or pass `-h` to an
 | `review-ledger triage scan DIR...` | Scan directories, validate records, and pair checks and decisions with findings (pass answer/record dirs such as `reviews/queue/answers` or `examples/records`, not a parent dir mixing briefs or duplicate copies) | `--write` (writes `<checks-stem>.triage.md` beside checks; errors on filename collisions), `--known PATH` (allowlist kept outside the reviewed repository; none by default), `--summary-json PATH` (writes counts of validated records, paired triages, escalated items, known-invalid matches and errors as JSON; same containment and no-link checks as the Markdown reports; written even when records are invalid, not when the scan itself fails), `--escalate-severities critical,high,medium`, `--sample-size 1`; exits `1` on nonexistent/non-directory paths or invalid records |
 | `review-ledger triage answer PATH --id ID` | Strictly validate one expected answer (single last-in-file block for Markdown) | `--id ID` (required), `--commit SHA` (optional >= 7-char hex prefix for findings) |
 | `review-ledger triage comment REPORT...` | Post one summary comment of triage JSON reports on a pull request, and edit it on later runs | `--pr N` (required to post), `--ledger-url URL`, `--key default`, `--comment-author github-actions[bot]`, `--repo OWNER/NAME`, `--api-url URL`, `--dry-run` (prints, sends nothing); needs `GITHUB_TOKEN`; exits `3` when the token may not comment |
+| `review-ledger triage import REPORT.SARIF --id ID -o FILE` | Import SARIF 2.1.0 into a findings record | `--reader NAME`, `--commit SHA`, `--file PATH`, `--run N` (1-based) |
+| `review-ledger triage accuracy DIR` | Show how often each reviewer was right, from the decisions recorded below a folder | `--md PATH`, `--json PATH` (write the result there instead of printing it) |
+| `review-ledger triage import-comments COMMENTS.JSON --id ID -o FILE` | Import the review comments of a pull request into a `review-findings/1` record | `--author NAME`, `--commit SHA`, `--severity critical\|high\|medium\|low\|info` (default `medium`) |
 | `review-ledger triage schema` | Print JSON Schema Draft 2020-12 definitions for `review-findings/1`, `review-checks/1` and `review-decisions/1` | `--schema all\|findings\|checks\|decisions` (default `all`), `--legacy` (optional unbound checks schema) |
 
 ## Configuration (`<queue>/config.json`)
@@ -513,9 +572,9 @@ Briefs live at `<queue>/briefs/<ID>.md` (filenames must match `^[A-Za-z0-9][A-Za
   material. A triage classification, including reviewer agreement, is a signal for a human reviewer.
   Apply a suggested patch only after a human authorizes it.
 - **GitHub Actions.** The templates use immutable checkouts, full action SHAs and read-only
-  repository tokens. Configure the `review-provider` environment with required reviewers and
-  deployment rules limited to the protected default branch before adding its provider secret or
-  enabling the brief workflow. Use this workflow only if your repository plan supports those controls.
+  repository tokens. One job is the exception: `comment` in `review-comment.yml` may write to pull requests.
+  Configure the `review-provider` environment with required reviewers and deployment rules limited to the
+  protected default branch before adding its provider secret or enabling the brief workflow. Use this workflow only if your repository plan supports those controls.
   The workflow reads its attachment policy from the approved environment and disables provider-side
   tools. Unattended triggers ship disabled. Triage without publishing uses read-only validation.
   The protected default branch can generate artifacts containing only the validated output files.

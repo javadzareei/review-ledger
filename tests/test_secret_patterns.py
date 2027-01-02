@@ -119,7 +119,13 @@ def test_name_and_host_stay_readable_when_the_value_is_redacted(line, kept):
         # Code that names a credential without holding one.
         'api_key = os.environ["OPENAI_API_KEY"]',
         "api_key = settings.provider_api_key_value2",
+        "token = " + "self.oauth2Client.accessToken",
+        "password = " + "config.database2.userPassword",
+        "api_key = " + "settings.OpenAI4Client.apiKeyValue",
         "token = self.fetch_access_token_from_cache()",
+        "self.token = " + "self.oauth2Client.accessToken",
+        "client.api_key = " + "settings.OpenAI4Client.apiKeyValue",
+        "    self.client.token = " + "self.oauth2Client.accessToken",
         "password: ${{ secrets.PYPI_PASSWORD }}",
         "PASSWORD=${DATABASE_PASSWORD_FROM_THE_VAULT}",
         "next_page_token = response.next_page_token",
@@ -159,6 +165,40 @@ def test_look_alikes_are_left_alone(line):
     secrets = SecretFilter({})
     secrets.check(line)
     assert secrets.text(line) == line
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        lambda value: f"token = {value}",
+        lambda value: f"password = {value}",
+        lambda value: f"api_key = {value}",
+        lambda value: f"self.token = {value}",
+        lambda value: f"client.api_key = {value}",
+    ],
+)
+def test_random_dotted_values_still_count(line):
+    value = "self." + "a1B2" * 4 + "." + "Z9q7" * 3
+    secrets = SecretFilter({})
+    with pytest.raises(BriefError, match="credential assignment"):
+        secrets.check(line(value))
+    assert value not in secrets.text(line(value))
+
+
+def test_code_shaped_literals_and_environment_values_still_count():
+    value = ".".join(("settings", "OpenAI4Client", "apiKeyValue"))
+    secrets = SecretFilter({})
+    for line in (
+        f'password = "{value}"',
+        f"TOKEN={value}",
+        f"https://example.com/?token={value}",
+        f"https://example.com/?client.token={value}",
+        f'self.token = "{value}"',
+        f"self.TOKEN={value}",
+    ):
+        with pytest.raises(BriefError, match="credential assignment"):
+            secrets.check(line)
+        assert value not in secrets.text(line)
 
 
 @pytest.mark.parametrize(

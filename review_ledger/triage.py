@@ -7,7 +7,7 @@ answers (Markdown records or bare ``.json`` files), pairs checks with findings, 
 triage report separating:
 
 - **Escalated**: disagreements, unchecked findings, unverifiable findings at or above the
-  configured escalation severities, critical findings even when both readers agree,
+  configured escalation severities, critical and high findings even when both readers agree,
   decision-relevant findings, new findings from the checker,
   and a deterministic SHA-256-seeded random spot-check of findings that would be accepted.
 - **Accepted**: findings both reviewers agreed on that were not escalated.
@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from review_ledger import accuracy, decisions, pr_comment
+from review_ledger import accuracy, decisions, importers, pr_comment
 from review_ledger._sarif import render_sarif
 from review_ledger._security import SecretFilter, checked_path, terminal_text
 from review_ledger.brief import _atomic_write_text, _git_file, _revision_files, _verify_git_ref
@@ -53,6 +53,8 @@ FILE_LINE_RE = re.compile(
 )
 COMMIT_HEX_RE = re.compile(r"\A[0-9a-f]{7,64}\Z", re.ASCII)
 DEFAULT_ESCALATION_SEVERITIES: frozenset[str] = frozenset({"critical", "high", "medium"})
+#: A person reads these even when the checker agrees: two readers agreeing is not proof.
+AGREED_ESCALATION_SEVERITIES: frozenset[str] = frozenset({"critical", "high"})
 DEFAULT_SAMPLE_SIZE: int = 1
 #: Where earlier versions looked for the allowlist by default. It is no longer read
 #: automatically; ``triage scan`` only prints a note when it finds one.
@@ -487,8 +489,8 @@ def triage(
             reasons.append("not checked")
         if verdict == "cannot_verify" and f["severity"] in sev_set:
             reasons.append(f"checker could not verify a {f['severity']} finding")
-        if verdict == "agree" and f["severity"] == "critical":
-            reasons.append("critical finding: a person confirms it even when both readers agree")
+        if verdict == "agree" and f["severity"] in AGREED_ESCALATION_SEVERITIES:
+            reasons.append(f"{f['severity']} finding: a person confirms it even when both readers agree")
         if f.get("decision_relevant"):
             reasons.append("decision relevant")
         rows.append(
@@ -1111,7 +1113,7 @@ def export_schemas(which: str = "all", *, legacy: bool = False) -> dict[str, Any
 
 
 def register_subparsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    """Attach the ``triage`` commands, from ``check`` to ``decide`` and ``comment``."""
+    """Attach the triage commands, including import-comments and decide."""
     p_check = subparsers.add_parser("check", help="validate one or more review records")
     p_check.add_argument("paths", nargs="+", type=Path)
 
@@ -1206,6 +1208,8 @@ def register_subparsers(subparsers: argparse._SubParsersAction[argparse.Argument
     p_accuracy.add_argument("--md", type=Path, help="write the Markdown table to this path")
     p_accuracy.add_argument("--json", type=Path, help="write the counts as JSON to this path")
     pr_comment.register_subparser(subparsers)
+    importers.register_subparser(subparsers)
+    importers.register_sarif_subparser(subparsers)
     for command in (p_check, p_extract, p_triage, p_scan, p_answer, p_schema):
         command.add_argument("--legacy", action="store_true", help="allow unbound historical checks records")
 
@@ -1254,6 +1258,10 @@ def dispatch(args: argparse.Namespace) -> int:
     cmd = args.triage_cmd
     if cmd == "comment":
         return pr_comment.dispatch(args)
+    if cmd == "import":
+        return importers.dispatch_sarif(args)
+    if cmd == "import-comments":
+        return importers.dispatch(args)
     if cmd == "scan":
         if args.revision and args.known:
             print("error: revision scans do not use a workspace allowlist", file=sys.stderr)

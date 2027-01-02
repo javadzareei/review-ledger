@@ -339,9 +339,9 @@ class TriageLogicTests(unittest.TestCase):
     def test_random_pick_is_deterministic_from_sha(self) -> None:
         self.assertEqual(triage.random_pick("0000000a" + "f" * 56, 4), 1 + 10 % 4)
         report = triage.triage(FINDINGS, "00000002" + "0" * 56, _checks("agree"), legacy=True)
-        # F4 is decision relevant, so the sample is drawn from F1 to F3: 1 + 2 mod 3 = 3.
-        self.assertEqual(report["random_pick"], 3)
-        self.assertEqual(report["random_picks"], [3])
+        # F1 is high and F4 decision relevant, so the sample is drawn from F2 and F3: 1 + 2 mod 2 = 1, F2.
+        self.assertEqual(report["random_pick"], 2)
+        self.assertEqual(report["random_picks"], [2])
 
     def test_spot_check_draws_only_from_findings_about_to_be_accepted(self) -> None:
         checks = _checks("agree", **{"REV-9-F1": "disagree"})
@@ -498,9 +498,8 @@ class TriageLogicTests(unittest.TestCase):
         report2 = triage.triage(
             FINDINGS, "00000000" + "0" * 56, _checks("agree"), legacy=True, sample_size=2
         )
-        self.assertEqual(len(report2["random_picks"]), 2)
-        self.assertEqual(len(set(report2["random_picks"])), 2)
-        self.assertIn(1, report2["random_picks"])
+        # F1 is high, so a person reads it anyway and the sample comes from the others.
+        self.assertEqual(report2["random_picks"], [2, 3])
 
         # Invalid severity or negative sample size raises FormatError
         with self.assertRaises(triage.FormatError):

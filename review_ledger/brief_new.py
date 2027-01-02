@@ -2,10 +2,12 @@
 
 ``review-ledger brief new FILE...`` needs no network and no key. It writes ``REV-NNN.md`` for the first
 model and ``CHK-NNN.md`` for the one that checks its findings, and gives the policy that approves the
-files. The files are checked with the rules of ``brief run`` before anything is written.
+files. With ``--checker-provider`` the second brief goes to another provider, and because a policy is
+for one provider, each brief then gets its own. The files are checked with the rules of ``brief run``
+before anything is written.
 
 Exit codes:
-    0  Both briefs were written, and the policy too when ``--policy`` names a place for it.
+    0  Both briefs were written, and each policy that ``--policy`` or ``--checker-policy`` names a place for.
     2  Nothing was written; the message says why.
 """
 
@@ -71,6 +73,17 @@ class ReviewPlan:
     focus: str = DEFAULT_FOCUS
     answers: str = f"{DEFAULT_QUEUE}/answers"
     check_max_chars: int | None = None
+    checker_provider: str | None = None
+
+    @property
+    def checked_by(self) -> str:
+        """Return the provider of the second brief."""
+        return self.checker_provider or self.provider
+
+    @property
+    def two_providers(self) -> bool:
+        """Say whether the briefs go to different providers, so that each needs its own policy."""
+        return self.checked_by != self.provider
 
     def answer(self, review_id: str) -> str:
         """Return the repository path of the answer that the checker reads."""
@@ -113,7 +126,7 @@ End your response with exactly one ```json block (and no text after it) conformi
         return f"""\
 ---
 id: {check_id}
-provider: {self.provider}
+provider: {self.checked_by}
 {_SETTINGS}{limit}system: |
   You are an independent second reviewer verifying another reviewer's findings against the source files.
   Cite files as path:line. Use "cannot_verify" if the attached files do not let you verify a claim.
@@ -140,9 +153,19 @@ End your response with exactly one ```json block (and no text after it) conformi
 {_FINDING_FIELDS.format(kind="new ")}"""
 
     def policy(self, review_id: str) -> str:
-        """Return the policy that lets both briefs attach their files, as JSON text."""
-        value = {"provider": self.provider, "attachments": [*self.files, self.answer(review_id)]}
-        return json.dumps(value, indent=2, ensure_ascii=False) + "\n"
+        """Return the policy of the first brief as JSON text; with one provider it serves both."""
+        if self.two_providers:
+            return _policy_text(self.provider, [*self.files])
+        return self.checker_policy(review_id)
+
+    def checker_policy(self, review_id: str) -> str:
+        """Return the policy that lets the second brief attach its files at its own provider."""
+        return _policy_text(self.checked_by, [*self.files, self.answer(review_id)])
+
+
+def _policy_text(provider: str, attachments: list[str]) -> str:
+    value = {"provider": provider, "attachments": attachments}
+    return json.dumps(value, indent=2, ensure_ascii=False) + "\n"
 
 
 def _attach_items(paths: tuple[str, ...]) -> str:
@@ -207,8 +230,10 @@ def _create(path: Path, text: str, created: list[Path]) -> None:
         handle.write(text)
 
 
-def _write_all(plan: ReviewPlan, queue: Path, policy_path: Path | None) -> tuple[str, str]:
-    """Write both briefs under the next free number, and the policy; return the two brief IDs."""
+def _write_all(
+    plan: ReviewPlan, queue: Path, policy_path: Path | None, checker_policy_path: Path | None,
+) -> tuple[str, str]:
+    """Write both briefs under the next free number, and the policies; return the two brief IDs."""
     briefs = queue / "briefs"
     briefs.mkdir(parents=True, exist_ok=True)
     checked_path(briefs, queue)
@@ -226,6 +251,8 @@ def _write_all(plan: ReviewPlan, queue: Path, policy_path: Path | None) -> tuple
                 continue
             if policy_path is not None:
                 _create(policy_path, plan.policy(review_id), created)
+            if checker_policy_path is not None:
+                _create(checker_policy_path, plan.checker_policy(review_id), created)
             return review_id, check_id
 
 
@@ -249,7 +276,7 @@ def _policy_target(path: Path, root: Path) -> Path:
 
 def _plan(
     root: Path, queue: Path, files: list[str], provider_name: str | None, focus: str,
-    allow_dirty: bool, secrets: SecretFilter,
+    allow_dirty: bool, secrets: SecretFilter, checker_provider: str | None,
 ) -> tuple[ReviewPlan, list[str]]:
     """Check the files the way ``brief run`` does; return the plan and what is not committed."""
     # The answers folder gets the same check `brief run` gives it, before anything is written:
@@ -260,6 +287,7 @@ def _plan(
     config_path = checked_path(queue / "config.json", queue)
     config = load_config(config_path) if config_path.is_file() else {}
     provider = get_provider(provider_name or config.get("provider", DEFAULT_PROVIDER)).name
+    checker = None if checker_provider is None else get_provider(checker_provider).name
     focus = " ".join(focus.split()).rstrip(". ")
     if not focus:
         raise BriefError("--focus needs a text, for example: --focus 'lost updates and race conditions'")
@@ -295,10 +323,29 @@ def _plan(
     return ReviewPlan(
         files=paths, commit=commit, provider=provider, focus=focus, answers=answers,
         check_max_chars=max_chars + ANSWER_ROOM if needed > max_chars else None,
+        checker_provider=checker,
     ), dirty
 
 
-def _next_steps(root: str, queue: str, policy: str, review_id: str, check_id: str) -> str:
+def _check_policy_places(plan: ReviewPlan, first: Path | None, second: Path | None) -> None:
+    """Refuse policy options that do not fit the number of providers."""
+    if second is not None and not plan.two_providers:
+        raise BriefError(
+            "--checker-policy needs a --checker-provider that differs from the first provider; "
+            "with one provider the file of --policy serves both briefs"
+        )
+    if plan.two_providers and (first is None) != (second is None):
+        raise BriefError(
+            "a policy is for one provider, so two providers need two files: "
+            "give both --policy and --checker-policy, or neither"
+        )
+    if first is not None and first == second:
+        raise BriefError("--policy and --checker-policy must name two different files")
+
+
+def _next_steps(
+    root: str, queue: str, policies: tuple[str, str], review_id: str, check_id: str,
+) -> str:
     """Return the three commands that go from the briefs to the triage report."""
     where = [] if root == "." else ["--root", root]
     if queue != DEFAULT_QUEUE:
@@ -307,9 +354,22 @@ def _next_steps(root: str, queue: str, policy: str, review_id: str, check_id: st
     answers = shlex.quote((Path(root) / queue / "answers").as_posix())
     lines = [
         f"  review-ledger brief run{options} --only {brief_id} --policy {policy} --model <{which} model>"
-        for brief_id, which in ((review_id, "first"), (check_id, "second"))
+        for brief_id, policy, which in zip(
+            (review_id, check_id), policies, ("first", "second"), strict=True
+        )
     ]
     return "\n".join([*lines, f"  review-ledger triage scan {answers} --generated --write"])
+
+
+def _policy_lines(path: Path | None, text: str, what: str, names: str) -> list[str]:
+    """Return the output lines about one policy: where it was written, or the policy itself."""
+    if path is not None:
+        return [f"wrote {path} (approves {names})"]
+    return ["", f"Policy that approves {what}. Save it outside the repository:", "", text]
+
+
+def _place(path: Path | None, placeholder: str) -> str:
+    return placeholder if path is None else shlex.quote(str(path))
 
 
 def new_review(
@@ -321,6 +381,8 @@ def new_review(
     provider_name: str | None = None,
     focus: str = DEFAULT_FOCUS,
     allow_dirty: bool = False,
+    checker_provider: str | None = None,
+    checker_policy_path: Path | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> int:
     """Write the briefs for a review of ``files`` (paths below ``root``) and print the next commands.
@@ -335,28 +397,39 @@ def new_review(
         if not resolved.is_dir():
             raise BriefError(f"root directory does not exist: {root}")
         queue = checked_path(resolved / queue_rel, resolved)
-        target = None if policy_path is None else _policy_target(policy_path, resolved)
-        plan, dirty = _plan(resolved, queue, files, provider_name, focus, allow_dirty, secrets)
-        review_id, check_id = _write_all(plan, queue, target)
+        target, checker_target = (
+            None if path is None else _policy_target(path, resolved)
+            for path in (policy_path, checker_policy_path)
+        )
+        plan, dirty = _plan(
+            resolved, queue, files, provider_name, focus, allow_dirty, secrets, checker_provider,
+        )
+        _check_policy_places(plan, target, checker_target)
+        review_id, check_id = _write_all(plan, queue, target, checker_target)
     except (BriefError, OSError, ValueError) as exc:
         report_error(f"{exc}. Nothing was written", environ=env)
         return 2
 
     out = [f"note: the briefs name commit {plan.commit[:12]}, but {state}" for state in dirty]
     out += [f"wrote {(root / queue_rel / 'briefs' / name).as_posix()}.md" for name in (review_id, check_id)]
-    if target is None:
-        place = "<policy file>"
-        out += [
-            "", "Policy that approves what these briefs attach. Save it outside the repository:",
-            "", plan.policy(review_id),
-        ]
+    names = ", ".join(plan.files)
+    with_answer = f"{names} and the answer to {review_id}"
+    if plan.two_providers:
+        first = _policy_lines(target, plan.policy(review_id), f"what {review_id} attaches", names)
+        second = _policy_lines(
+            checker_target, plan.checker_policy(review_id), f"what {check_id} attaches", with_answer,
+        )
+        out += first + second
+        places = (_place(target, "<first policy file>"), _place(checker_target, "<second policy file>"))
     else:
-        place = shlex.quote(str(target))
-        out += [f"wrote {target} (approves {', '.join(plan.files)} and the answer to {review_id})", ""]
-    key = get_provider(plan.provider).api_key_env
+        out += _policy_lines(target, plan.policy(review_id), "what these briefs attach", with_answer)
+        places = (_place(target, "<policy file>"),) * 2
+    if target is not None:
+        out.append("")
+    keys = dict.fromkeys(get_provider(name).api_key_env for name in (plan.provider, plan.checked_by))
     out += [
-        f"Next, with {key} set and a different model for each brief:",
-        _next_steps(str(root), queue_rel, place, review_id, check_id),
+        f"Next, with {' and '.join(keys)} set and a different model for each brief:",
+        _next_steps(str(root), queue_rel, places, review_id, check_id),
     ]
     print(terminal_text(secrets.text("\n".join(out)), keep="\n"))
     return 0
@@ -385,7 +458,17 @@ def register_subparser(subparsers: argparse._SubParsersAction[argparse.ArgumentP
         "--focus", default=DEFAULT_FOCUS, metavar="TEXT", help=f"what to look for (default: {DEFAULT_FOCUS})",
     )
     p_new.add_argument(
-        "--provider", help=f"provider of both briefs (default: from config.json, or {DEFAULT_PROVIDER})",
+        "--provider",
+        help="provider of both briefs, or of the first one with --checker-provider "
+        f"(default: from config.json, or {DEFAULT_PROVIDER})",
+    )
+    p_new.add_argument(
+        "--checker-provider", metavar="PROVIDER",
+        help="provider of the second brief, so that a model of another company checks the first one",
+    )
+    p_new.add_argument(
+        "--checker-policy", type=Path, metavar="POLICY",
+        help="with two providers: write the policy of the second brief to this new file",
     )
     p_new.add_argument(
         "--allow-dirty", action="store_true",
@@ -403,4 +486,6 @@ def dispatch(args: argparse.Namespace) -> int:
         provider_name=args.provider,
         focus=args.focus,
         allow_dirty=args.allow_dirty,
+        checker_provider=args.checker_provider,
+        checker_policy_path=args.checker_policy,
     )

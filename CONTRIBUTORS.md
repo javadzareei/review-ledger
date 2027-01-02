@@ -43,6 +43,7 @@ Maintainer: [@javadzareei](https://github.com/javadzareei)
 - [@mdabydeen](https://github.com/mdabydeen)
   - [#55](https://github.com/javadzareei/review-ledger/pull/55) Ignore local env and editor files
   - [#92](https://github.com/javadzareei/review-ledger/pull/92) Add extra\_deny\_attach patterns to the queue config
+  - [#120](https://github.com/javadzareei/review-ledger/pull/120) feat: import PR review comments into review-findings/1
 - [@Ashwani219](https://github.com/Ashwani219)
   - [#108](https://github.com/javadzareei/review-ledger/pull/108) test(triage): verify validation error messages name the broken location
 - [@maxlongartist](https://github.com/maxlongartist)
@@ -57,6 +58,8 @@ Maintainer: [@javadzareei](https://github.com/javadzareei)
   - [#115](https://github.com/javadzareei/review-ledger/pull/115) Clarify review record integrity and prompt injection risks
 - [@BlackYuriJDU](https://github.com/BlackYuriJDU)
   - [#102](https://github.com/javadzareei/review-ledger/pull/102) Compare --skip-same-as inputs with their Git checkout, so CRLF checkouts match
+- [@Devesh-Yadav10](https://github.com/Devesh-Yadav10)
+  - [#126](https://github.com/javadzareei/review-ledger/pull/126) fix: distinguish dotted code references from credentials
 
 ## Issues and reviews
 

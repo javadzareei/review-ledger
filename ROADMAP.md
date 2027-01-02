@@ -5,7 +5,7 @@ See [docs/ROADMAP.md](docs/ROADMAP.md) for longer-term milestones.
 <!-- status:start -->
 ## Current status
 
-Last reviewed: 2026-12-27. This section lists the open issues and pull requests on that date, so you can see what is known, what is being worked on and where help is welcome. The issue tracker is always more current: [open issues](https://github.com/javadzareei/review-ledger/issues), [good first issues](https://github.com/javadzareei/review-ledger/issues?q=is%3Aopen+is%3Aissue+label%3A%22good+first+issue%22), [help wanted](https://github.com/javadzareei/review-ledger/issues?q=is%3Aopen+is%3Aissue+label%3A%22help+wanted%22).
+Last reviewed: 2026-12-30. This section lists the open issues and pull requests on that date, so you can see what is known, what is being worked on and where help is welcome. The issue tracker is always more current: [open issues](https://github.com/javadzareei/review-ledger/issues), [good first issues](https://github.com/javadzareei/review-ledger/issues?q=is%3Aopen+is%3Aissue+label%3A%22good+first+issue%22), [help wanted](https://github.com/javadzareei/review-ledger/issues?q=is%3Aopen+is%3Aissue+label%3A%22help+wanted%22).
 
 ### In progress
 
@@ -13,7 +13,8 @@ Pull requests under review or being revised:
 
 - [#15](https://github.com/javadzareei/review-ledger/pull/15) Implement OpenAI-compatible provider adapter
 - [#35](https://github.com/javadzareei/review-ledger/pull/35) Draw spot-check from an unseen seed and reject extra schema fences
-- [#120](https://github.com/javadzareei/review-ledger/pull/120) feat: import PR review comments into review-findings/1
+- [#127](https://github.com/javadzareei/review-ledger/pull/127) accuracy: leave divergent decision records out of the counts
+- [#128](https://github.com/javadzareei/review-ledger/pull/128) feat: import SARIF findings into the review ledger
 
 ### Known problems
 
@@ -35,14 +36,14 @@ Larger tasks where outside help is especially welcome.
 - [#3](https://github.com/javadzareei/review-ledger/issues/3) Anthropic Messages provider adapter
 - [#24](https://github.com/javadzareei/review-ledger/issues/24) Blind cross-verification between models
 - [#61](https://github.com/javadzareei/review-ledger/issues/61) Add OpenAI-compatible and Anthropic providers
-- [#97](https://github.com/javadzareei/review-ledger/issues/97) Import findings from a SARIF file
-- [#98](https://github.com/javadzareei/review-ledger/issues/98) Import the review comments of a GitHub pull request - pull request #120 open
+- [#97](https://github.com/javadzareei/review-ledger/issues/97) Import findings from a SARIF file - pull request #128 open
 
 ### Other planned improvements
 
 Accepted ideas and maintenance work that is not scheduled yet.
 
 - [#96](https://github.com/javadzareei/review-ledger/issues/96) Track record: which AI reviewer was right, and how often
+- [#131](https://github.com/javadzareei/review-ledger/issues/131) Keep the results of the spot-check, to see how often two agreeing models are wrong
 
 <!-- status:end -->
 

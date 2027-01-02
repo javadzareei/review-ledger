@@ -1,10 +1,12 @@
-"""Critical findings stay with a person, and a turned-off spot-check is visible in the report."""
+"""Critical and high findings stay with a person, and a turned-off spot-check is visible in the report."""
 
 from __future__ import annotations
 
 import copy
 import hashlib
 import json
+
+import pytest
 
 from review_ledger import triage
 from tests.test_triage import CHECKS, FINDINGS, record
@@ -22,19 +24,28 @@ def _row(report: dict, finding_id: str) -> dict:
     return next(r for r in report["rows"] if r["finding_id"] == finding_id)
 
 
-def test_an_agreed_critical_finding_is_escalated() -> None:
-    report = _report(severity="critical")
+@pytest.mark.parametrize("severity", ["critical", "high"])
+def test_an_agreed_serious_finding_is_escalated(severity: str) -> None:
+    report = _report(severity=severity)
     row = _row(report, "REV-9-F2")
     assert row["check"] == "agree"
-    assert any("critical finding" in reason for reason in row["escalated"])
+    assert any(f"{severity} finding" in reason for reason in row["escalated"])
     assert report["counts"]["accepted"] == 0
     assert "REV-9-F2" in triage.render_md(report).split("## Escalated", 1)[1].split("##", 1)[0]
 
 
-def test_an_agreed_high_finding_is_still_accepted() -> None:
-    report = _report(severity="high")
+@pytest.mark.parametrize("severity", ["medium", "low", "info"])
+def test_other_agreed_findings_are_still_accepted(severity: str) -> None:
+    report = _report(severity=severity)
     assert _row(report, "REV-9-F2")["escalated"] == []
     assert report["counts"]["accepted"] == 1
+
+
+def test_the_spot_check_draws_only_what_no_other_rule_sends_to_a_person() -> None:
+    report = _report(severity="high", sample_size=5)
+    assert _row(report, "REV-9-F2")["escalated"] == [
+        "high finding: a person confirms it even when both readers agree"
+    ]
 
 
 def test_a_turned_off_spot_check_is_named_in_the_report() -> None:
