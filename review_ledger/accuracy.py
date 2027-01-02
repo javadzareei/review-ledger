@@ -9,7 +9,9 @@ is neither right nor wrong), with a 95% Wilson interval, because 3 of 4 and 75 o
 not the same evidence. A reviewer without a decided finding shows no share, never 0%.
 
 The same findings file copied to two places counts once: records are deduplicated by the
-SHA-256 of their exact bytes, and decision records by the findings they belong to.
+SHA-256 of their exact bytes, and decision records by the findings they belong to. Two
+decision records for one findings file that diverge (one holds entries the other lacks)
+are all left out of the counts, whichever sorts first; their findings count as undecided.
 
 What this does not show: faults that no reviewer found, findings nobody decided yet, and
 whether the person who decided was right. It counts agreement with the recorded decisions.
@@ -83,21 +85,18 @@ def collect(
             findings_by_sha.setdefault(sha, doc)
         elif doc.get("schema") == decisions.DECISIONS_SCHEMA:
             decision_docs.setdefault(doc["findings_sha256"], []).append(doc)
-    # Two copies of one decision record, or a shorter older copy: keep the longest,
-    # because entries are only ever added. A discarded copy holding entries the
-    # kept one lacks has diverged; count it instead of dropping it silently.
-    decisions_by_sha: dict[str, dict[str, Any]] = {}
-    divergent = 0
-    for key, docs in decision_docs.items():
-        kept = max(docs, key=lambda d: len(d["decisions"]))
-        decisions_by_sha[key] = kept
-        kept_entries = {tuple(sorted(e.items())) for e in kept["decisions"]}
-        for doc in docs:
-            if doc is not kept and any(
-                tuple(sorted(e.items())) not in kept_entries for e in doc["decisions"]
-            ):
-                divergent += 1
+    # Decision records are paired with the findings file they belong to below,
+    # where the findings document is known. Every candidate is first tried with
+    # decisions.match against that document: a record match refuses (another
+    # review_id, an unknown finding, a bad entry) counts as skipped and cannot
+    # cancel a valid record. Of the surviving candidates, exact copies collapse
+    # to one content, the longest content is kept, and a content that holds an
+    # entry the kept one lacks has diverged; counting contents keeps the number
+    # independent of which file sorts first. All records of a diverging findings
+    # file are left out of the counts; its findings count as undecided.
     skipped = 0
+    divergent_files = 0
+    divergent = 0
     rows: dict[str, dict[str, Any]] = {}
     for sha, doc in findings_by_sha.items():
         row = rows.setdefault(doc["reader"], {
@@ -105,7 +104,34 @@ def collect(
             "duplicates": 0, "undecided": 0,
         })
         newest: dict[str, Any] = {}
-        record = decisions_by_sha.get(sha)
+        record = None
+        docs = decision_docs.get(sha)
+        candidates = []
+        for d in docs or []:
+            try:
+                decisions.match(d, doc, sha)
+            except decisions.DecisionError:
+                skipped += 1  # refused by match: skip it, findings stay undecided
+            else:
+                candidates.append(d)
+        if candidates:
+            # Exact copies are one content; only contents are counted, so the
+            # number does not depend on which file sorts first.
+            distinct: dict[tuple[tuple[tuple[str, Any], ...], ...], dict[str, Any]] = {}
+            for d in candidates:
+                content = tuple(sorted(tuple(sorted(e.items())) for e in d["decisions"]))
+                distinct.setdefault(content, d)
+            kept = max(distinct.values(), key=lambda d: len(d["decisions"]))
+            kept_entries = {tuple(sorted(e.items())) for e in kept["decisions"]}
+            disagreeing = [
+                d for content, d in distinct.items()
+                if any(e not in kept_entries for e in content)
+            ]
+            if disagreeing:
+                divergent_files += 1
+                divergent += len(disagreeing)
+            else:
+                record = kept
         if record is not None:
             try:
                 newest = decisions.match(record, doc, sha)
@@ -137,6 +163,7 @@ def collect(
         "reviewers": reviewers, "note": NOTE,
         "skipped_decision_records": skipped,
         "divergent_decision_records": divergent,
+        "divergent_findings_files": divergent_files,
         "invalid_records": invalid,
     }
 
@@ -150,8 +177,9 @@ def _skip_lines(report: dict[str, Any]) -> list[str]:
         )
     if report.get("divergent_decision_records"):
         lines.append(
-            f"Skipped {report['divergent_decision_records']} divergent decision record(s) "
-            "whose entries the kept record lacks."
+            f"Left out the decision records of {report['divergent_findings_files']} findings "
+            f"file(s), because {report['divergent_decision_records']} of them disagree; "
+            "their findings count as undecided."
         )
     if report.get("invalid_records"):
         lines.append(

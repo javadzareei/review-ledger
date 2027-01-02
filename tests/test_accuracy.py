@@ -181,8 +181,106 @@ def test_divergent_and_invalid_records_counted(tmp_path: Path) -> None:
     report = accuracy.collect(tmp_path, triage.load)
     assert report["divergent_decision_records"] == 1
     assert report["invalid_records"] == 1
-    assert "Skipped 1 divergent decision record(s)" in accuracy.render_table(report)
+    # Divergent records are left out of the counts: the findings count as undecided.
+    assert report["reviewers"][0]["accepted"] == 0
+    assert report["reviewers"][0]["undecided"] == 2
+    assert (
+        "Left out the decision records of 1 findings file(s), because 1 of them "
+        "disagree; their findings count as undecided."
+    ) in accuracy.render_table(report)
     assert "Skipped 1 record(s) that fail validation" in accuracy.render_md(report)
+
+
+def test_equal_length_divergent_records_count_independent_of_names(tmp_path: Path) -> None:
+    # Two records of the same length that disagree on one finding: whichever file
+    # sorts first, the pair is divergent and its findings count as undecided.
+    sha = write_findings(tmp_path, "REV-5.findings.json", findings_doc("REV-5", "ada-model", 2))
+    write_decisions(tmp_path, "REV-5.a-decisions.json", "REV-5", sha, [
+        ("REV-5-F1", "accepted", {}),
+        ("REV-5-F2", "rejected", {"reason": "not a fault"}),
+    ])
+    write_decisions(tmp_path, "REV-5.b-decisions.json", "REV-5", sha, [
+        ("REV-5-F1", "accepted", {}),
+        ("REV-5-F2", "accepted", {}),
+    ])
+    report = accuracy.collect(tmp_path, triage.load)
+    assert report["divergent_decision_records"] == 1
+    row = report["reviewers"][0]
+    assert row["accepted"] == 0 and row["rejected"] == 0 and row["undecided"] == 2
+    assert row["share_right"] is None
+
+
+def test_unequal_length_divergent_records_left_out(tmp_path: Path) -> None:
+    # A shorter older copy that holds an entry the longer one lacks: divergent
+    # too, so none of the decisions count even though the longer one "won" before.
+    sha = write_findings(tmp_path, "REV-6.findings.json", findings_doc("REV-6", "ada-model", 2))
+    write_decisions(tmp_path, "REV-6.decisions.json", "REV-6", sha, [
+        ("REV-6-F1", "accepted", {}),
+        ("REV-6-F2", "rejected", {"reason": "not a fault"}),
+    ])
+    write_decisions(tmp_path, "REV-6.old-decisions.json", "REV-6", sha, [
+        ("REV-6-F1", "rejected", {"reason": "not a fault"}),
+    ])
+    report = accuracy.collect(tmp_path, triage.load)
+    assert report["divergent_decision_records"] == 1
+    row = report["reviewers"][0]
+    assert row["undecided"] == 2 and row["share_right"] is None
+
+
+def test_exact_copy_beside_one_disagreeing_counts_one_divergent(tmp_path: Path) -> None:
+    # Records A, an exact copy of A, and B that disagrees: only B holds an entry
+    # the longest record lacks, so the divergent count is 1, not 2.
+    sha = write_findings(tmp_path, "REV-8.findings.json", findings_doc("REV-8", "ada-model", 2))
+    write_decisions(tmp_path, "REV-8.decisions.json", "REV-8", sha, [
+        ("REV-8-F1", "accepted", {}),
+    ])
+    (tmp_path / "copy").mkdir()
+    (tmp_path / "copy" / "REV-8.decisions.json").write_bytes(
+        (tmp_path / "REV-8.decisions.json").read_bytes()
+    )
+    (tmp_path / "other").mkdir()
+    write_decisions(tmp_path / "other", "REV-8.decisions.json", "REV-8", sha, [
+        ("REV-8-F2", "rejected", {"reason": "not a fault"}),
+    ])
+    report = accuracy.collect(tmp_path, triage.load)
+    assert report["divergent_decision_records"] == 1
+    assert report["divergent_findings_files"] == 1
+    row = report["reviewers"][0]
+    assert row["accepted"] == 0 and row["undecided"] == 2
+
+
+def test_record_of_another_review_does_not_cancel_a_valid_one(tmp_path: Path) -> None:
+    # A decision record that names another review_id is dropped and counted as
+    # skipped, as match would refuse it; the valid record still counts.
+    sha = write_findings(tmp_path, "REV-9.findings.json", findings_doc("REV-9", "ada-model", 2))
+    write_decisions(tmp_path, "REV-9.decisions.json", "REV-9", sha, [
+        ("REV-9-F1", "accepted", {}),
+        ("REV-9-F2", "rejected", {"reason": "not a fault"}),
+    ])
+    write_decisions(tmp_path, "REV-8.stray-decisions.json", "REV-8", sha, [
+        ("REV-8-F1", "accepted", {}),
+    ])
+    report = accuracy.collect(tmp_path, triage.load)
+    assert report["skipped_decision_records"] == 1
+    assert report["divergent_decision_records"] == 0
+    row = report["reviewers"][0]
+    assert row["accepted"] == 1 and row["rejected"] == 1 and row["undecided"] == 0
+
+
+def test_identical_copy_of_a_decision_record_counts_once(tmp_path: Path) -> None:
+    # An exact copy of a decision record is not divergent; the decisions count once.
+    sha = write_findings(tmp_path, "REV-7.findings.json", findings_doc("REV-7", "ada-model", 1))
+    write_decisions(tmp_path, "REV-7.decisions.json", "REV-7", sha, [
+        ("REV-7-F1", "accepted", {}),
+    ])
+    (tmp_path / "copy").mkdir()
+    (tmp_path / "copy" / "REV-7.decisions.json").write_bytes(
+        (tmp_path / "REV-7.decisions.json").read_bytes()
+    )
+    report = accuracy.collect(tmp_path, triage.load)
+    assert report["divergent_decision_records"] == 0
+    row = report["reviewers"][0]
+    assert row["accepted"] == 1 and row["undecided"] == 0
 
 
 @pytest.mark.parametrize("option", ["--md", "--json"])
@@ -230,3 +328,47 @@ def test_readme_mentioning_schema_not_invalid(tmp_path: Path) -> None:
     )
     report = accuracy.collect(tmp_path, triage.load)
     assert report["invalid_records"] == 0
+
+
+def test_exact_copy_beside_a_disagreeing_record_counts_one_whichever_sorts_first(
+    tmp_path: Path,
+) -> None:
+    # Records A, an exact copy of A, and B of the same length, with B sorting
+    # first this time: the divergent count is 1 either way, because contents
+    # are counted, not file names.
+    sha = write_findings(tmp_path, "REV-10.findings.json", findings_doc("REV-10", "ada-model", 2))
+    (tmp_path / "b").mkdir()
+    write_decisions(tmp_path / "b", "REV-10.decisions.json", "REV-10", sha, [
+        ("REV-10-F2", "rejected", {"reason": "not a fault"}),
+    ])
+    (tmp_path / "a").mkdir()
+    write_decisions(tmp_path / "a", "REV-10.decisions.json", "REV-10", sha, [
+        ("REV-10-F1", "accepted", {}),
+    ])
+    (tmp_path / "a" / "copy").mkdir()
+    (tmp_path / "a" / "copy" / "REV-10.decisions.json").write_bytes(
+        (tmp_path / "a" / "REV-10.decisions.json").read_bytes()
+    )
+    report = accuracy.collect(tmp_path, triage.load)
+    assert report["divergent_decision_records"] == 1
+    assert report["divergent_findings_files"] == 1
+    row = report["reviewers"][0]
+    assert row["accepted"] == 0 and row["undecided"] == 2
+
+
+def test_record_with_an_unknown_finding_does_not_cancel_a_valid_one(tmp_path: Path) -> None:
+    # A record whose only entry names a finding the findings file does not hold
+    # is refused by match and counted as skipped; the valid record still counts.
+    sha = write_findings(tmp_path, "REV-11.findings.json", findings_doc("REV-11", "ada-model", 2))
+    write_decisions(tmp_path, "REV-11.decisions.json", "REV-11", sha, [
+        ("REV-11-F1", "accepted", {}),
+        ("REV-11-F2", "rejected", {"reason": "not a fault"}),
+    ])
+    write_decisions(tmp_path, "REV-11.stray-decisions.json", "REV-11", sha, [
+        ("REV-11-F77", "accepted", {}),
+    ])
+    report = accuracy.collect(tmp_path, triage.load)
+    assert report["skipped_decision_records"] == 1
+    assert report["divergent_decision_records"] == 0
+    row = report["reviewers"][0]
+    assert row["accepted"] == 1 and row["rejected"] == 1 and row["undecided"] == 0
